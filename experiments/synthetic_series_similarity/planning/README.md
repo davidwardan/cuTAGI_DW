@@ -48,7 +48,11 @@ All neural arms share an identical CUDA cuTAGI sequential LSTM backbone (1 LSTM 
 6. `em_gmm`: Alternating EM + hierarchical $\mathtt{K}$-component Gaussian Mixture prior (1-step objective; $\mathtt{K} \in \{2, 4, 6\}$ selected by validation NLL).
 7. `em_eb_ms`: `em_eb` + direct $\mathtt{H}=6$-step forecasting objective (horizon-relative M-step noise).
 8. `em_gmm_ms`: `em_gmm` + direct $\mathtt{H}=6$-step forecasting objective.
-9. `cycle_pca_ref`: Non-neural analytical reference (`RepeatedCycleEmbedding`, period 24, dim 4) to contrast periodic vs. dynamical regimes.
+9. `em_eb_seq`: `em_eb` upgraded with 4-pass damped Gauss-Newton on seen series and **sequential full-covariance EKF + 4-pass iterated Laplace refinement** on unseen prefixes (resolves nonlinear basin convergence on `dynamical_response`).
+10. `em_gmm_seq`: `em_gmm` upgraded with the same sequential EKF + iterated GMM Laplace prefix inference.
+11. `em_eb_ms_2stage`: Two-stage decoupled architecture — Stage 1 learns high-identifiability similarity embeddings via multi-step `em_eb_ms` (with EKF+Laplace prefix inference); Stage 2 freezes those embeddings and trains a dedicated 1-step cuTAGI LSTM forecaster.
+12. `em_gmm_ms_2stage`: Two-stage decoupled architecture with hierarchical GMM prior in Stage 1 and dedicated 1-step cuTAGI LSTM forecaster in Stage 2.
+13. `cycle_pca_ref`: Non-neural analytical reference (`RepeatedCycleEmbedding`, period 24, dim 4) to contrast periodic vs. dynamical regimes.
 
 **Metrics (mean $\pm$ sample SD across 5 seeds, reported separately for Seen and Unseen series on standardized scale):**
 - *Similarity & representation recovery:*

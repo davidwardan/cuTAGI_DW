@@ -37,6 +37,10 @@ ALL_ARMS = (
     "em_gmm",
     "em_eb_ms",
     "em_gmm_ms",
+    "em_eb_seq",
+    "em_gmm_seq",
+    "em_eb_ms_2stage",
+    "em_gmm_ms_2stage",
     "cycle_pca_ref",
 )
 DEFAULT_SEEDS = (11, 22, 33, 44, 55)

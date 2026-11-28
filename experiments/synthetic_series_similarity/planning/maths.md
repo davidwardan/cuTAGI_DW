@@ -70,6 +70,18 @@ $$\mathbf{C}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}} \ga
 with total mixture second moment $\sum_{k=1}^{\mathtt{K}} \pi_k (\mathbf{C}_k + \bm{m}_k\bm{m}_k^{\intercal})$ trace-normalized to $\mathtt{E}\sigma_0^2$ so the mixture prior stays on the same variance scale as the unimodal priors.
 For unseen test series, $(\pi_k, \bm{m}_k, \mathbf{C}_k)$ remain frozen and the same closed-form equation computes $\gamma_{i,k}$ and $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ strictly from prefix observations.
 
+### 3.3 Sequential Full-Covariance EKF + Iterated Laplace Prefix Inference (`em_eb_seq`, `em_gmm_seq`)
+In strongly nonlinear dynamical systems, linearizing all prefix windows simultaneously at $\bm{m}_i^{(0)} = \mathbf{0}$ can under-converge in 1–2 batch passes. We replace 2-pass batch initialization with a two-phase inference procedure strictly over the unseen prefix:
+1. **Phase A (Sequential Full-Covariance EKF Walk):** Initialize $(\bm{\Lambda}_i^{(0)}, \bm{\eta}_i^{(0)}) = (\bm{\Sigma}_0^{-1}, \bm{\Sigma}_0^{-1}\bm{\mu}_0)$ (or the total mixture precision/mean for a GMM prior) and march chronologically through prefix chunks $b = 1,\dots,\mathtt{B}_{\text{pre}}$ of width $10$:
+   $$\bm{\Lambda}_i^{(b)} = \bm{\Lambda}_i^{(b-1)} + \Delta\bm{\Lambda}_{i,b}, \qquad \bm{\eta}_i^{(b)} = \bm{\eta}_i^{(b-1)} + \Delta\bm{\eta}_{i,b}, \qquad \bm{m}_i^{(b)} = 0.25\,\bm{m}_i^{(b-1)} + 0.75\,(\bm{\Lambda}_i^{(b)})^{-1}\bm{\eta}_i^{(b)},$$
+   where $(\Delta\bm{\Lambda}_{i,b}, \Delta\bm{\eta}_{i,b})$ are linearized at the running mean $\bm{m}_i^{(b-1)}$.
+2. **Phase B (Order-Invariant Iterated Laplace Refinement):** Starting from $\bm{m}_i^{(\mathtt{B}_{\text{pre}})}$, perform $4$ damped Gauss-Newton re-linearization passes ($\lambda_{\text{damp}} = 0.6$) over the full prefix from the **frozen shared prior** ($\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ or GMM), erasing path dependence while converging to the exact nonlinear full-covariance Laplace mode.
+
+### 3.4 Two-Stage Decoupled Multi-Step Representation + 1-Step Forecaster (`em_eb_ms_2stage`, `em_gmm_ms_2stage`)
+To retain the superior identifiability and similarity geometry of the $\mathtt{H}=6$ multi-step objective without splitting the 24-unit hidden capacity across 6 horizons at step 1:
+- **Stage 1 (Representation Encoder):** Fit the multi-step ($\mathtt{H}=6$) EM+EB (or EM+GMM) LSTM on `fit`/`cal`/`val`, obtaining frozen Gaussian embeddings $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ for seen series (from `fit`) and unseen series (from `prefix` via Phase A+B EKF+Laplace).
+- **Stage 2 (Dedicated 1-Step Forecaster):** Freeze all Stage-1 embeddings and train a dedicated 1-step ($\mathtt{H}=1$) 24-unit cuTAGI LSTM on `fit` via `forecast_with_embeddings`, selecting the checkpoint on `val` and calibrating $\sigma^2_{\text{ale}}$ on `cal`. Final test predictions propagate both Stage-2 weight variance and Stage-1 full-covariance embedding uncertainty: $\sigma^2_{\text{epi},i,t} = v^{\text{net,S2}}_{i,t} + \bm{g}^{\text{S2}\,\intercal}_{i,t}\bm{\Sigma}_{\bm{E}_i}\bm{g}^{\text{S2}}_{i,t}$.
+
 ---
 
 ## 4. Assumptions and Approximations

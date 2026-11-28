@@ -261,6 +261,89 @@ def e_step_gmm(
     return means, covs, cur_prior, resp
 
 
+def _slice_block(block: WindowBlock, mask: np.ndarray) -> WindowBlock:
+    return WindowBlock(
+        x=block.x[mask],
+        y1=block.y1[mask],
+        yh=block.yh[mask],
+        ids=block.ids[mask],
+        origins=block.origins[mask],
+    )
+
+
+def infer_prefix_ekf_laplace(
+    net,
+    block: WindowBlock,
+    n_series: int,
+    prior: GaussianPrior | GMMPrior,
+    emb_dim: int,
+    output_size: int,
+    noise_var: np.ndarray,
+    chunk_size: int = 10,
+    n_refine: int = 4,
+    damping: float = 0.6,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Sequential full-covariance EKF warm-start followed by iterated damped Gauss-Newton Laplace refinement.
+
+    Phase A marches chronologically across the prefix in small chunks, re-linearizing
+    at the running posterior mean to enter the correct nonlinear LSTM basin without
+    overshooting. Phase B re-linearizes the full prefix from the frozen prior to yield
+    an order-invariant full-covariance (or exact GMM moment-matched) Laplace posterior.
+    """
+    from bayesian_id import _spd_inv_and_logdet
+
+    if isinstance(prior, GMMPrior):
+        m0 = np.sum(prior.weights[:, None] * prior.means, axis=0)
+        diff = prior.means - m0[None, :]
+        cov0 = np.einsum("k,kde->de", prior.weights, prior.covs) + np.einsum("k,kd,ke->de", prior.weights, diff, diff)
+        cov0 = 0.5 * (cov0 + cov0.T) + 1e-4 * np.eye(emb_dim, dtype=np.float64)
+    else:
+        m0 = prior.mean.astype(np.float64)
+        cov0 = prior.cov.astype(np.float64)
+
+    p0_inv, _ = _spd_inv_and_logdet(cov0)
+    means = np.broadcast_to(m0[None, :], (n_series, emb_dim)).copy()
+    running_prec = np.repeat(p0_inv[None, :, :], n_series, axis=0)
+    running_info = np.repeat((p0_inv @ m0)[None, :], n_series, axis=0)
+
+    # Phase A: chronological full-covariance EKF walk
+    uniq_t = np.unique(block.origins)
+    for start in range(0, len(uniq_t), chunk_size):
+        t_chunk = uniq_t[start:start + chunk_size]
+        mask = np.isin(block.origins, t_chunk)
+        if not np.any(mask):
+            continue
+        sub = _slice_block(block, mask)
+        y_sub = _target_matrix(sub, output_size)
+        f_sub, v_sub, jac_sub = forward_block(net, sub, means, emb_dim, output_size, need_jac=True)
+        delta_stats = accumulate_sufficient_stats(
+            n_series, sub.ids, y_sub, f_sub, v_sub, jac_sub, means, noise_var
+        )
+        running_prec = 0.5 * (
+            running_prec + delta_stats.precision
+            + (running_prec + delta_stats.precision).transpose(0, 2, 1)
+        )
+        running_info = running_info + delta_stats.info
+        for i in range(n_series):
+            if delta_stats.counts[i] > 0:
+                post_cov, _ = _spd_inv_and_logdet(running_prec[i])
+                step_m = post_cov @ running_info[i]
+                means[i] = 0.25 * means[i] + 0.75 * step_m
+
+    # Phase B: order-invariant iterated damped Gauss-Newton Laplace refinement from frozen prior
+    if isinstance(prior, GMMPrior):
+        means, covs, _, resp = e_step_gmm(
+            net, block, n_series, means, prior, emb_dim, output_size, noise_var,
+            n_passes=n_refine, damping=damping, update_prior=False,
+        )
+        return means, covs, resp
+    means, covs = e_step_gaussian(
+        net, block, n_series, means, prior, emb_dim, output_size, noise_var,
+        n_passes=n_refine, damping=damping,
+    )
+    return means, covs, None
+
+
 def predict_with_decomposition(
     net,
     block: WindowBlock,
@@ -379,7 +462,10 @@ def fit_arm(
 
     rng = np.random.default_rng(seed + 1000)
     in_features = panel.seen_blocks["fit"].x.shape[2]
-    output_size = panel.horizon if arm in ("em_eb_ms", "em_gmm_ms") else 1
+    is_ms = arm in ("em_eb_ms", "em_gmm_ms", "em_eb_ms_2stage", "em_gmm_ms_2stage")
+    is_two_stage = arm in ("em_eb_ms_2stage", "em_gmm_ms_2stage")
+    use_ekf_laplace = arm in ("em_eb_seq", "em_gmm_seq", "em_eb_ms_2stage", "em_gmm_ms_2stage")
+    output_size = panel.horizon if is_ms else 1
     net, updater = _build_cuda_lstm(in_features, emb_dim, panel.lookback, output_size, seed)
 
     fit_b = panel.seen_blocks["fit"]
@@ -495,11 +581,14 @@ def fit_arm(
     )
     target_trace = float(emb_dim * INIT_PRIOR_VAR)
     prior_g = iso_prior
+    seen_passes = 4 if use_ekf_laplace else 2
     seen_mu, seen_cov = e_step_gaussian(
-        net, fit_b, n_seen, warm_table.mu.astype(np.float64), prior_g, emb_dim, output_size, noise, n_passes=2
+        net, fit_b, n_seen, warm_table.mu.astype(np.float64), prior_g, emb_dim, output_size, noise,
+        n_passes=seen_passes, damping=0.6 if use_ekf_laplace else 0.7,
     )
-    use_gmm = arm in ("em_gmm", "em_gmm_ms")
-    use_eb = arm in ("em_eb", "em_eb_ms", "em_gmm", "em_gmm_ms")
+    use_gmm = arm in ("em_gmm", "em_gmm_ms", "em_gmm_seq", "em_gmm_ms_2stage")
+    use_eb = arm in ("em_eb", "em_eb_ms", "em_gmm", "em_gmm_ms",
+                     "em_eb_seq", "em_gmm_seq", "em_eb_ms_2stage", "em_gmm_ms_2stage")
     if use_eb:
         prior_g = update_eb_prior(seen_mu, seen_cov, floor=1e-4, zero_mean=True, target_trace=target_trace)
 
@@ -539,11 +628,13 @@ def fit_arm(
                         selected_k = k_cand
             seen_mu, seen_cov, prior_gmm, _ = e_step_gmm(
                 net, fit_b, n_seen, seen_mu, prior_gmm, emb_dim, output_size, noise,
-                n_passes=2, update_prior=True, target_trace=target_trace
+                n_passes=seen_passes, damping=0.6 if use_ekf_laplace else 0.7,
+                update_prior=True, target_trace=target_trace,
             )
         else:
             seen_mu, seen_cov = e_step_gaussian(
-                net, fit_b, n_seen, seen_mu, prior_g, emb_dim, output_size, noise, n_passes=2
+                net, fit_b, n_seen, seen_mu, prior_g, emb_dim, output_size, noise,
+                n_passes=seen_passes, damping=0.6 if use_ekf_laplace else 0.7,
             )
             if use_eb:
                 prior_g = update_eb_prior(seen_mu, seen_cov, floor=1e-4, zero_mean=True, target_trace=target_trace)
@@ -567,7 +658,12 @@ def fit_arm(
     net.params_to_device()
 
     # Infer unseen test series strictly from their prefix using the frozen LSTM and frozen prior
-    if use_gmm:
+    if use_ekf_laplace:
+        unseen_mu, unseen_cov, unseen_resp = infer_prefix_ekf_laplace(
+            net, prefix_u_b, n_unseen, best_prior, emb_dim, output_size, noise,
+            chunk_size=10, n_refine=4, damping=0.6,
+        )
+    elif use_gmm:
         gmm_mean0 = np.sum(best_prior.weights[:, None] * best_prior.means, axis=0)
         init_u = np.broadcast_to(gmm_mean0[None, :], (n_unseen, emb_dim)).copy()
         unseen_mu, unseen_cov, _, unseen_resp = e_step_gmm(
@@ -581,12 +677,42 @@ def fit_arm(
         )
         unseen_resp = None
 
-    pred_seen = predict_with_decomposition(net, test_seen_b, seen_mu, seen_cov, emb_dim, output_size, noise, True)
-    pred_unseen = predict_with_decomposition(net, test_u_b, unseen_mu, unseen_cov, emb_dim, output_size, noise, True)
-    donor_seen = donor_swap_metrics(net, test_seen_b, seen_mu, emb_dim, output_size, seed)
-    donor_unseen = donor_swap_metrics(net, test_u_b, unseen_mu, emb_dim, output_size, seed + 17)
+    # Stage 2 (two-stage decoupled 1-step forecaster conditioned on frozen Stage-1 embeddings)
+    eval_net = net
+    eval_output_size = output_size
+    eval_noise = noise
+    stage2_val_rmse = None
+    if is_two_stage:
+        net_s2, upd_s2 = _build_cuda_lstm(in_features, emb_dim, panel.lookback, 1, seed + 77)
+        s2_rng = np.random.default_rng(seed + 2077)
+        s2_init_noise = np.array([INIT_NOISE_VAR], dtype=np.float64)
+        s2_id_var = np.clip(np.diagonal(seen_cov, axis1=1, axis2=2), 1e-6, 1.0)
+        best_s2_val, best_s2_state = np.inf, None
+        for _ in range(total_epochs):
+            train_epoch(net_s2, upd_s2, fit_b, seen_mu, s2_id_var, emb_dim, 1, s2_init_noise, s2_rng)
+            v_s2 = _eval_val_rmse(net_s2, val_b, seen_mu, emb_dim, 1)
+            if v_s2 < best_s2_val:
+                best_s2_val = v_s2
+                best_s2_state = deepcopy(net_s2.state_dict())
+        net_s2.load_state_dict(best_s2_state)
+        net_s2.params_to_device()
+        eval_noise = _fit_and_calibrate_noise(net_s2, cal_b, seen_mu, seen_cov, emb_dim, 1, active_ids=True)
+        eval_net = net_s2
+        eval_output_size = 1
+        stage2_val_rmse = best_s2_val
+
+    pred_seen = predict_with_decomposition(
+        eval_net, test_seen_b, seen_mu, seen_cov, emb_dim, eval_output_size, eval_noise, True
+    )
+    pred_unseen = predict_with_decomposition(
+        eval_net, test_u_b, unseen_mu, unseen_cov, emb_dim, eval_output_size, eval_noise, True
+    )
+    donor_seen = donor_swap_metrics(eval_net, test_seen_b, seen_mu, emb_dim, eval_output_size, seed)
+    donor_unseen = donor_swap_metrics(eval_net, test_u_b, unseen_mu, emb_dim, eval_output_size, seed + 17)
 
     extra = {"val_rmse": best_val, "best_round": best_round}
+    if stage2_val_rmse is not None:
+        extra["stage2_val_rmse"] = stage2_val_rmse
     if selected_k is not None:
         extra["selected_k"] = selected_k
     if isinstance(best_prior, GaussianPrior):
@@ -597,8 +723,8 @@ def fit_arm(
 
     return {
         "arm": arm,
-        "output_size": output_size,
-        "noise_var": noise,
+        "output_size": eval_output_size,
+        "noise_var": eval_noise,
         "active_ids": True,
         "seen_mu": seen_mu,
         "seen_cov": seen_cov,
