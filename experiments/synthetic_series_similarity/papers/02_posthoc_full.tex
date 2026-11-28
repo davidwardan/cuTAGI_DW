@@ -1,0 +1,80 @@
+\documentclass[9pt,twocolumn]{extarticle}
+\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\usepackage[hidelinks]{hyperref}
+\setlength{\columnsep}{0.20in}
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.06}
+\newcommand{\titleblock}[2]{%
+  \twocolumn[%
+    \begin{center}
+      {\large\bfseries #1\par}\vspace{2pt}
+      {\small\color{black!70} #2\par}
+    \end{center}
+    \vspace{2pt}\hrule\vspace{5pt}
+  ]%
+}
+\begin{document}
+\titleblock{Method 2: Post-Hoc Full-Covariance Conditioning (\texttt{posthoc\_full})}{Single-pass full-covariance Gaussian re-inference on a frozen online LSTM}
+
+\section*{1. Mathematical Formulation}
+Motivated by the structured HQ ablation (\texttt{hq\_structured\_id}), \texttt{posthoc\_full} keeps the trained LSTM weights $\bm{\Theta}^{*}$ from \texttt{online\_diag}, freezes them, and replaces the diagonal embeddings with an exact \emph{full-covariance} Gaussian posterior computed in a single linearized pass from a shared isotropic prior $\bm{E}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ with $\bm{\Sigma}_0 = \sigma_0^2\mathbf{I}_{\mathtt{E}}$ ($\sigma_0^2=0.1$).
+
+\textbf{Linearized observation model.} First, aleatoric noise variance $\hat{\sigma}^2_{\text{ale}}$ is calibrated on the disjoint \texttt{cal} block by minimizing marginal Gaussian NLL integrating out the initial embedding variances. Then, around a linearization point $\bm{m}_i$ (set to the trained \texttt{online\_diag} mean for seen series, and $\bm{m}_i = \mathbf{0}$ for unseen series), each window $(i,t)$ defines a linearized pseudo-observation:
+$$\tilde{y}_{i,t} \equiv y_{i,t} - \hat{y}_{i,t}(\bm{m}_i) + \bm{g}_{i,t}^{\intercal}\bm{m}_i \approx \bm{g}_{i,t}^{\intercal}\bm{E}_i + \epsilon_{i,t},$$
+with $\epsilon_{i,t} \sim \mathcal{N}(0, r_{i,t})$ and $r_{i,t} \equiv v^{\text{net}}_{i,t} + \hat{\sigma}^2_{\text{ale}}$.
+
+\textbf{Full-covariance sufficient statistics and posterior.} Accumulating all windows $t \in \mathcal{T}_i$ for series $i$ yields the exact $\mathtt{E}\times\mathtt{E}$ Fisher information matrix and linear potential:
+$$\bm{\Lambda}_i = \sum_{t\in\mathcal{T}_i} \frac{1}{r_{i,t}}\,\bm{g}_{i,t}\bm{g}_{i,t}^{\intercal}, \qquad \bm{\eta}_i = \sum_{t\in\mathcal{T}_i} \frac{\tilde{y}_{i,t}}{r_{i,t}}\,\bm{g}_{i,t}.$$
+Conditioning the isotropic prior on $(\bm{\Lambda}_i, \bm{\eta}_i)$ gives the exact full-covariance posterior in closed form:
+$$\bm{\Sigma}_{\bm{E}_i} = \big(\bm{\Sigma}_0^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{\bm{E}_i} = \bm{\Sigma}_{\bm{E}_i}\bm{\eta}_i.$$
+Unlike \texttt{online\_diag}, $\bm{\Sigma}_{\bm{E}_i}$ preserves all off-diagonal couplings between correlated coordinates, and every series is conditioned once against the same frozen LSTM.
+
+\textbf{Predictive uncertainty.} At test time, the nonlinear LSTM is re-evaluated at $\bm{\mu}_{\bm{E}_i}$, and total predictive variance decomposes cleanly into epistemic (network + full-covariance ID) and aleatoric terms:
+$$\sigma^2_{\text{epi},i,t} = v^{\text{net}}_{i,t} + \bm{g}_{i,t}^{\intercal}\bm{\Sigma}_{\bm{E}_i}\bm{g}_{i,t}, \qquad \sigma^2_{\text{total},i,t} = \sigma^2_{\text{epi},i,t} + \hat{\sigma}^2_{\text{ale}}.$$
+
+\section*{2. Empirical Behaviour and Failure Diagnosis}
+On \texttt{periodic\_shape} seen series, \texttt{posthoc\_full} slightly lowers RMSE ($0.345 \to 0.342$) and raises LL ($-0.353 \to -0.345$) compared to \texttt{online\_diag}, mirroring earlier HQ findings.
+
+However, on \texttt{dynamical\_response} \textbf{unseen series}, \texttt{posthoc\_full} degrades dramatically: unseen RMSE jumps from $0.441$ to $0.546$, LL drops from $-0.600$ to $-0.867$, 1-SD coverage drops to $62.5\%$ (under-dispersed), and subspace $R^2$ collapses to $-0.232$.
+
+\textbf{Root cause:} Two flaws compound in \texttt{posthoc\_full}:
+\begin{enumerate}
+\setlength{\itemsep}{1pt}\setlength{\leftmargin}{12pt}
+\item \emph{Single-shot linearization at $\mathbf{0}$:} Unseen series linearize all $\sim 110$ prefix windows simultaneously at $\bm{m}_i=\mathbf{0}$. When the LSTM mapping $\bm{e}_i \mapsto (r_i, \omega_i, \beta_i, \gamma_i)$ is strongly nonlinear, the local tangent at $\mathbf{0}$ points away from the true nonlinear mode, causing a single Gauss-Newton step to overshoot.
+\item \emph{Decoder mismatch:} The frozen LSTM weights were co-adapted to drifted \emph{diagonal} online embeddings, not to full-covariance posteriors centered at the shared prior.
+\end{enumerate}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\caption{5-seed comparison of Post-Hoc Full-Covariance Conditioning against Online Diagonal and EM baselines.}
+\begin{tabular}{llccccccccc}
+\toprule
+Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
+\midrule
+Periodic & Online diag & $0.227\pm0.085$ & $0.173\pm0.036$ & $0.575\pm0.095$ & $0.157\pm0.111$ & $5.66\pm0.41$ & $0.345\pm0.016$ & $0.343\pm0.009$ & $-0.351\pm0.027$ & $0.191\pm0.004$ \\
+ & \textbf{Post-hoc full} & \textbf{$0.195\pm0.090$} & \textbf{$0.177\pm0.064$} & \textbf{$0.613\pm0.081$} & \textbf{$0.081\pm0.183$} & \textbf{$5.87\pm0.43$} & \textbf{$0.342\pm0.016$} & \textbf{$0.346\pm0.011$} & \textbf{$-0.359\pm0.034$} & \textbf{$0.193\pm0.005$} \\
+ & EM full & $0.221\pm0.066$ & $0.217\pm0.062$ & $0.694\pm0.124$ & $0.170\pm0.117$ & $6.52\pm0.13$ & $0.342\pm0.015$ & $0.342\pm0.011$ & $-0.349\pm0.036$ & $0.190\pm0.005$ \\
+ & EM+EB (EKF) & $0.235\pm0.060$ & $0.246\pm0.067$ & $0.650\pm0.111$ & $0.227\pm0.088$ & $5.22\pm0.37$ & $0.342\pm0.015$ & $0.341\pm0.010$ & $-0.346\pm0.034$ & $0.190\pm0.005$ \\
+\midrule
+Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & $0.387\pm0.177$ & $3.60\pm0.28$ & $0.439\pm0.027$ & $0.441\pm0.039$ & $-0.600\pm0.087$ & $0.238\pm0.018$ \\
+ & \textbf{Post-hoc full} & \textbf{$0.671\pm0.088$} & \textbf{$0.630\pm0.045$} & \textbf{$0.719\pm0.080$} & \textbf{$-0.232\pm0.493$} & \textbf{$3.72\pm0.25$} & \textbf{$0.450\pm0.032$} & \textbf{$0.546\pm0.030$} & \textbf{$-0.867\pm0.111$} & \textbf{$0.301\pm0.019$} \\
+ & EM full & $0.683\pm0.075$ & $0.646\pm0.041$ & $0.806\pm0.114$ & $0.238\pm0.089$ & $4.65\pm0.48$ & $0.439\pm0.025$ & $0.468\pm0.048$ & $-0.671\pm0.104$ & $0.254\pm0.021$ \\
+ & EM+EB (EKF) & $0.681\pm0.082$ & $0.688\pm0.061$ & $0.825\pm0.081$ & $0.526\pm0.052$ & $3.26\pm0.34$ & $0.437\pm0.026$ & $0.433\pm0.041$ & $-0.583\pm0.087$ & $0.234\pm0.018$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{../figures/forecast_calibration.pdf}
+\vspace{-8pt}
+\caption{Unseen RMSE vs.\ LL. Cyan triangles (\texttt{posthoc\_full}) sit far below \texttt{online\_diag} on \texttt{dynamical\_response}, confirming single-shot linearization failure.}
+\end{figure*}
+
+\section*{3. Key Takeaway}
+Full-covariance conditioning alone is insufficient if applied post-hoc in a single linearization pass on a frozen online network. Fixing both root causes motivates alternating EM (Method 3) and sequential EKF+Laplace prefix inference (Method 4).
+\end{document}

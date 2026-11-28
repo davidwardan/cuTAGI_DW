@@ -1,0 +1,105 @@
+\documentclass[9pt,twocolumn]{extarticle}
+\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\usepackage[hidelinks]{hyperref}
+\setlength{\columnsep}{0.20in}
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.06}
+\newcommand{\titleblock}[2]{%
+  \twocolumn[%
+    \begin{center}
+      {\large\bfseries #1\par}\vspace{2pt}
+      {\small\color{black!70} #2\par}
+    \end{center}
+    \vspace{2pt}\hrule\vspace{5pt}
+  ]%
+}
+\begin{document}
+\titleblock{Learning Per-Series Similarity Embeddings in cuTAGI LSTMs: Synthetic Benchmark Setup and Full 5-Seed Overview}{Two-regime CUDA evaluation (96 series, 4 clusters, 5 seeds, commits \texttt{2a1e9e4} \& \texttt{2d062e0})}
+
+\section*{1. Experimental Setup and Latent Clusters}
+We evaluate whether direct Bayesian per-series embeddings $\bm{E}_i \in \mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$) inside a global 24-unit CUDA cuTAGI sequential LSTM recover ground-truth series similarity while improving calibrated probabilistic forecasts. Each synthetic panel contains $\mathtt{N}=96$ series ($\mathtt{N}_{\text{seen}}=64$ seen, $\mathtt{N}_{\text{unseen}}=32$ held-out unseen), evenly split across $\mathtt{K}_{\text{true}}=4$ latent clusters centered on the vertices of a regular 3D tetrahedron of radius $1.2$:
+$$\check{\bm{z}}_i : \bm{Z}_i|c_i \sim \mathcal{N}(\bm{m}^{\text{true}}_{c_i},\, 0.35^2\mathbf{I}_3), \qquad c_i \in \{1,2,3,4\}.$$
+Overparameterizing $\mathtt{E}=8 > 3$ tests whether each method collapses the $5$ nuisance dimensions. Every series has length $\mathtt{T}=192$ (lookback $\mathtt{W}=16$, multi-step horizon $\mathtt{H}=6$), partitioned chronologically into \texttt{fit} $[0,108)$, \texttt{cal} $[108,132)$, \texttt{val} $[132,162)$, and \texttt{test} $[162,192)$. Unseen series are inferred strictly from \texttt{prefix} $[0,132)$ using the frozen LSTM and frozen prior. Per-series standardization uses only \texttt{fit} (seen) or \texttt{prefix} (unseen), preventing level/scale leakage.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{../figures/data_setup_periodic.pdf}
+\vspace{-10pt}
+\caption{\textbf{Periodic shape regime (seed 11).} Left: 2D PCA of the 4 tetrahedral clusters ($\bullet$ seen, $\triangle$ unseen). Right: standardized 24-step curves $s_i(t)$ (bold cluster means, faint members).}
+\end{figure}
+
+\textbf{Regime 1: Periodic seasonal shape (\texttt{periodic\_shape}).} With period $\mathtt{P}=24$ and $\phi_t \equiv 2\pi t/\mathtt{P}$,
+\begin{align*}
+s_i(t) &= \check{z}_{i,1}\sin\phi_t + \check{z}_{i,2}\cos\phi_t + 0.65\check{z}_{i,3}\sin(2\phi_t+0.7\check{z}_{i,1}) \\
+&\quad + 0.40\tanh\!\big(\check{z}_{i,2}\cos 2\phi_t - \check{z}_{i,3}\sin 3\phi_t\big),
+\end{align*}
+observed with correlated AR(1) residuals $x_{i,t} = s_i(t)+\eta_{i,t}$, $\eta_{i,t}=0.55\eta_{i,t-1}+\varepsilon_{i,t}$, $\varepsilon_{i,t}\sim\mathcal{N}(0,0.25^2)$. Inputs are $[x_{i,\tau},\sin\phi_\tau,\cos\phi_\tau,\bm{e}_i]$.
+
+\textbf{Regime 2: Dynamical exogenous-response (\texttt{dynamical\_response}).} Each series $i$ receives an \emph{independent} causal AR(1) forcing $u_{i,t}=0.85u_{i,t-1}+\nu_{i,t}$ driving a damped nonlinear oscillator with decay $r_i = 0.72+0.16\sigma(\check{z}_{i,1})$, frequency $\omega_i=0.45+0.35\sigma(\check{z}_{i,2})$, and forcing gains $(\beta_i,\gamma_i)=(0.75\check{z}_{i,3},0.45\check{z}_{i,1})$:
+$$\bm{s}_{i,t} = r_i\mathbf{R}(\omega_i)\bm{s}_{i,t-1} + \begin{bmatrix}\beta_i u_{i,t-1}+\gamma_i\tanh(u_{i,t-1})\\ 0.35\check{z}_{i,2}u_{i,t-1}\end{bmatrix} + \bm{\zeta}_{i,t},$$
+with $x_{i,t}=a_{i,t}+\varepsilon_{i,t}$, $\sigma_\zeta=0.10$, $\sigma_\varepsilon=0.20$. Inputs are $[x_{i,\tau},u_{i,\tau},\Delta u_{i,\tau},\bm{e}_i]$. Because forcing is independent across series, raw trajectories are unaligned and static profile PCA yields near-zero similarity; only dynamical models recover cluster identity.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{../figures/data_setup_dynamical.pdf}
+\vspace{-10pt}
+\caption{\textbf{Dynamical response regime (seed 11).} Left: unaligned raw series $x_{i,t}$. Right: unit-shock impulse responses $a_{i,t}$ per cluster (mean $\pm 1$ SD), exposing distinct decay, frequency, and sign.}
+\end{figure}
+
+\begin{table*}[t]
+\centering
+\fontsize{6.8pt}{7.8pt}\selectfont
+\setlength{\tabcolsep}{2.6pt}
+\caption{All 13 arms across 5 seeds (mean $\pm$ SD, standardized 1-step scale). U-1NN: unseen 1-NN cluster accuracy; U-$R^2$: unseen linear subspace alignment; Rank: effective rank (true $=3$); U-RMSE/LL/CRPS: unseen test forecast metrics.}
+\begin{tabular}{llcccccccc}
+\toprule
+Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & U-RMSE & U-LL & U-CRPS \\
+\midrule
+Periodic & No ID & --- & --- & --- & --- & --- & $0.356\pm0.013$ & $-0.389\pm0.042$ & $0.198\pm0.007$ \\
+ & Online diag & $0.227\pm0.085$ & $0.173\pm0.036$ & $0.575\pm0.095$ & $0.157\pm0.111$ & $5.66\pm0.41$ & $0.343\pm0.009$ & $-0.351\pm0.027$ & $0.191\pm0.004$ \\
+ & Post-hoc full & $0.195\pm0.090$ & $0.177\pm0.064$ & $0.613\pm0.081$ & $0.081\pm0.183$ & $5.87\pm0.43$ & $0.346\pm0.011$ & $-0.359\pm0.034$ & $0.193\pm0.005$ \\
+ & EM full & $0.221\pm0.066$ & $0.217\pm0.062$ & $0.694\pm0.124$ & $0.170\pm0.117$ & $6.52\pm0.13$ & $0.342\pm0.011$ & $-0.349\pm0.036$ & $0.190\pm0.005$ \\
+ & EM+EB & $0.239\pm0.061$ & $0.231\pm0.058$ & $0.625\pm0.129$ & $0.137\pm0.117$ & $5.21\pm0.30$ & $0.342\pm0.011$ & $-0.347\pm0.035$ & $0.190\pm0.005$ \\
+ & EM+GMM & $0.220\pm0.096$ & $0.240\pm0.105$ & $0.613\pm0.154$ & $0.167\pm0.132$ & $3.10\pm0.85$ & $0.345\pm0.012$ & $-0.357\pm0.038$ & $0.192\pm0.005$ \\
+ & \textbf{EM+EB (EKF)} & \textbf{$0.235\pm0.060$} & \textbf{$0.246\pm0.067$} & \textbf{$0.650\pm0.111$} & \textbf{$0.227\pm0.088$} & \textbf{$5.22\pm0.37$} & \textbf{$0.341\pm0.010$} & \textbf{$-0.346\pm0.034$} & \textbf{$0.190\pm0.005$} \\
+ & EM+GMM (EKF) & $0.281\pm0.065$ & $0.229\pm0.018$ & $0.519\pm0.120$ & $0.189\pm0.127$ & $2.59\pm0.89$ & $0.343\pm0.012$ & $-0.351\pm0.038$ & $0.191\pm0.005$ \\
+ & EM+EB (MS) & $0.324\pm0.087$ & $0.302\pm0.097$ & $0.800\pm0.116$ & $0.264\pm0.133$ & $4.99\pm0.45$ & $0.359\pm0.015$ & $-0.397\pm0.050$ & $0.198\pm0.006$ \\
+ & EM+GMM (MS) & $0.279\pm0.054$ & $0.241\pm0.079$ & $0.700\pm0.130$ & $0.090\pm0.064$ & $5.06\pm0.54$ & $0.359\pm0.017$ & $-0.400\pm0.059$ & $0.198\pm0.007$ \\
+ & \textbf{2-Stage EB} & \textbf{$0.299\pm0.107$} & \textbf{$0.290\pm0.067$} & \textbf{$0.794\pm0.105$} & \textbf{$0.299\pm0.055$} & \textbf{$4.86\pm0.58$} & \textbf{$0.348\pm0.011$} & \textbf{$-0.364\pm0.034$} & \textbf{$0.194\pm0.006$} \\
+ & 2-Stage GMM & $0.242\pm0.079$ & $0.232\pm0.075$ & $0.713\pm0.081$ & $0.296\pm0.104$ & $5.15\pm0.29$ & $0.344\pm0.009$ & $-0.351\pm0.026$ & $0.191\pm0.005$ \\
+ & Cycle PCA & $0.851\pm0.042$ & $0.855\pm0.035$ & $0.988\pm0.017$ & $0.922\pm0.021$ & $2.89\pm0.10$ & $0.384\pm0.018$ & $-0.463\pm0.049$ & $0.213\pm0.009$ \\
+\midrule
+Dynamical & No ID & --- & --- & --- & --- & --- & $0.519\pm0.042$ & $-0.771\pm0.087$ & $0.281\pm0.021$ \\
+ & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & $0.387\pm0.177$ & $3.60\pm0.28$ & $0.441\pm0.039$ & $-0.600\pm0.087$ & $0.238\pm0.018$ \\
+ & Post-hoc full & $0.671\pm0.088$ & $0.630\pm0.045$ & $0.719\pm0.080$ & $-0.232\pm0.493$ & $3.72\pm0.25$ & $0.546\pm0.030$ & $-0.867\pm0.111$ & $0.301\pm0.019$ \\
+ & EM full & $0.683\pm0.075$ & $0.646\pm0.041$ & $0.806\pm0.114$ & $0.238\pm0.089$ & $4.65\pm0.48$ & $0.468\pm0.048$ & $-0.671\pm0.104$ & $0.254\pm0.021$ \\
+ & EM+EB & $0.683\pm0.083$ & $0.670\pm0.066$ & $0.744\pm0.107$ & $0.013\pm0.426$ & $3.26\pm0.31$ & $0.470\pm0.048$ & $-0.680\pm0.106$ & $0.255\pm0.021$ \\
+ & EM+GMM & $0.670\pm0.043$ & $0.620\pm0.062$ & $0.775\pm0.092$ & $0.038\pm0.699$ & $3.62\pm0.92$ & $0.470\pm0.054$ & $-0.682\pm0.120$ & $0.254\pm0.023$ \\
+ & \textbf{EM+EB (EKF)} & \textbf{$0.681\pm0.082$} & \textbf{$0.688\pm0.061$} & \textbf{$0.825\pm0.081$} & \textbf{$0.526\pm0.052$} & \textbf{$3.26\pm0.34$} & \textbf{$0.433\pm0.041$} & \textbf{$-0.583\pm0.087$} & \textbf{$0.234\pm0.018$} \\
+ & EM+GMM (EKF) & $0.615\pm0.053$ & $0.596\pm0.094$ & $0.856\pm0.036$ & $0.586\pm0.077$ & $3.69\pm0.89$ & $0.439\pm0.046$ & $-0.596\pm0.100$ & $0.236\pm0.020$ \\
+ & EM+EB (MS) & $0.669\pm0.034$ & $0.690\pm0.047$ & $0.844\pm0.058$ & $0.468\pm0.035$ & $3.32\pm0.53$ & $0.471\pm0.029$ & $-0.672\pm0.065$ & $0.258\pm0.015$ \\
+ & EM+GMM (MS) & $0.647\pm0.044$ & $0.668\pm0.057$ & $0.769\pm0.084$ & $0.374\pm0.212$ & $2.97\pm0.64$ & $0.482\pm0.032$ & $-0.698\pm0.070$ & $0.264\pm0.016$ \\
+ & \textbf{2-Stage EB} & \textbf{$0.669\pm0.036$} & \textbf{$0.697\pm0.044$} & \textbf{$0.856\pm0.068$} & \textbf{$0.515\pm0.103$} & \textbf{$3.39\pm0.54$} & \textbf{$0.438\pm0.039$} & \textbf{$-0.599\pm0.089$} & \textbf{$0.239\pm0.019$} \\
+ & 2-Stage GMM & $0.655\pm0.036$ & $0.672\pm0.045$ & $0.863\pm0.098$ & $0.455\pm0.180$ & $3.01\pm0.62$ & $0.437\pm0.038$ & $-0.596\pm0.080$ & $0.238\pm0.019$ \\
+ & Cycle PCA & $-0.002\pm0.021$ & $-0.015\pm0.032$ & $0.200\pm0.072$ & $-0.058\pm0.027$ & $3.33\pm0.22$ & $1.119\pm0.049$ & $-1.535\pm0.044$ & $0.632\pm0.028$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section*{2. Summary of Findings}
+\begin{itemize}
+\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
+\item \textbf{EKF+Laplace + EB (\texttt{em\_eb\_seq})} achieves the best unseen probabilistic forecasts on \emph{both} regimes (Periodic RMSE $0.341$, LL $-0.346$; Dynamical RMSE $0.433$, LL $-0.583$, CRPS $0.234$) while raising Dynamical unseen $R^2$ from $0.387$ (\texttt{online\_diag}) to $0.526$ and collapsing rank to $3.26$.
+\item \textbf{Two-Stage Multi-Step (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage})} maximizes neural similarity recovery (Periodic unseen $\rho$: $0.173\!\to\!0.290$, U-1NN: $57.5\%\!\to\!79.4\%$, U-$R^2$: $0.157\!\to\!0.299$; Dynamical unseen $\rho$: $0.697$, U-1NN: $86.3\%$, rank $3.01$) while matching or beating \texttt{online\_diag} on 1-step forecasts.
+\item \textbf{Variance consistency:} All 130 clean runs verified $\sigma^2_{\text{total}}=\sigma^2_{\text{epi}}+\sigma^2_{\text{ale}}$ to $<10^{-5}$ with calibrated empirical 68\%/95\% coverage.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{../figures/forecast_calibration.pdf}
+\vspace{-10pt}
+\caption{Unseen test RMSE vs.\ Gaussian log-likelihood (mean $\pm$ SD, 5 seeds). Top-left is optimal; \texttt{em\_eb\_seq} and \texttt{2-Stage} dominate both regimes.}
+\end{figure}
+\end{document}

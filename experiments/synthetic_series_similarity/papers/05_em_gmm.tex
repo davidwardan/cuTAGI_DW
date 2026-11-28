@@ -1,0 +1,85 @@
+\documentclass[9pt,twocolumn]{extarticle}
+\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\usepackage[hidelinks]{hyperref}
+\setlength{\columnsep}{0.20in}
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.06}
+\newcommand{\titleblock}[2]{%
+  \twocolumn[%
+    \begin{center}
+      {\large\bfseries #1\par}\vspace{2pt}
+      {\small\color{black!70} #2\par}
+    \end{center}
+    \vspace{2pt}\hrule\vspace{5pt}
+  ]%
+}
+\begin{document}
+\titleblock{Method 5: Hierarchical Gaussian Mixture Prior (\texttt{em\_gmm}, \texttt{em\_gmm\_seq})}{Exact linearized component evidence and moment-matched mixture posteriors}
+
+\section*{1. Mathematical Formulation}
+When time series belong to latent families or clusters with smooth within-cluster variation, a unimodal prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ pulls every series toward the global origin. \texttt{em\_gmm} replaces the unimodal prior with an empirical-Bayes $\mathtt{K}$-component Gaussian Mixture prior:
+$$f(\bm{e}_i) = \sum_{k=1}^{\mathtt{K}} \pi_k\,\mathcal{N}(\bm{e}_i;\, \bm{m}_k,\, \mathbf{C}_k), \qquad \sum_{k=1}^{\mathtt{K}} \pi_k = 1, \quad \pi_k > 0.$$
+To avoid leaking the true cluster count ($\mathtt{K}_{\text{true}}=4$), at EM round 1 we evaluate candidates $\mathtt{K}\in\{2,4,6\}$ fitted on \texttt{fit} sufficient statistics and select $\mathtt{K}^{*}$ strictly by \texttt{val} Gaussian NLL.
+
+\textbf{Exact linearized component evidence and posterior.} Given series $i$'s sufficient likelihood natural parameters $(\bm{\Lambda}_i, \bm{\eta}_i)$, conditioning component $k$ yields a closed-form Gaussian conditional posterior:
+$$\bm{\Sigma}_{i|k} = \big(\mathbf{C}_k^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{i|k} = \bm{\Sigma}_{i|k}\big(\mathbf{C}_k^{-1}\bm{m}_k + \bm{\eta}_i\big).$$
+Integrating out $\bm{E}_i$ gives the exact log marginal evidence of component $k$ up to a data-only constant independent of $k$:
+\begin{align*}
+\ln\mathcal{L}_{i,k} &= \tfrac{1}{2}\big(\ln|\bm{\Sigma}_{i|k}| - \ln|\mathbf{C}_k| \\
+&\qquad + \bm{\mu}_{i|k}^{\intercal}\bm{\Sigma}_{i|k}^{-1}\bm{\mu}_{i|k} - \bm{m}_k^{\intercal}\mathbf{C}_k^{-1}\bm{m}_k\big) + \text{const}_i.
+\end{align*}
+Exact posterior responsibilities follow by Bayes' rule:
+$$\gamma_{i,k} = \frac{\pi_k\exp(\ln\mathcal{L}_{i,k})}{\sum_{j=1}^{\mathtt{K}}\pi_j\exp(\ln\mathcal{L}_{i,j})}.$$
+To pass a single Gaussian input into cuTAGI while preserving between-cluster uncertainty, we collapse the mixture via exact moment matching:
+\begin{align*}
+\bm{\mu}_{\bm{E}_i} &= \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\bm{\mu}_{i|k}, \\
+\bm{\Sigma}_{\bm{E}_i} &= \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\Big(\bm{\Sigma}_{i|k} + (\bm{\mu}_{i|k}-\bm{\mu}_{\bm{E}_i})(\bm{\mu}_{i|k}-\bm{\mu}_{\bm{E}_i})^{\intercal}\Big).
+\end{align*}
+
+\textbf{Trace-normalized hierarchical prior M-step.} With effective cluster counts $N_k = \sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}$ and Dirichlet smoothing $\alpha_0=0.5$:
+$$\pi_k \leftarrow \frac{N_k+\alpha_0}{\mathtt{N}_{\text{seen}}+\mathtt{K}\alpha_0}, \qquad \bm{m}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}\bm{\mu}_{i|k},$$
+$$\mathbf{C}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}\Big(\bm{\Sigma}_{i|k}+(\bm{\mu}_{i|k}-\bm{m}_k)(\bm{\mu}_{i|k}-\bm{m}_k)^{\intercal}\Big)+\epsilon_{\text{cov}}\mathbf{I}_{\mathtt{E}},$$
+with total mixture second moment $\sum_k \pi_k(\mathbf{C}_k+\bm{m}_k\bm{m}_k^{\intercal})$ rescaled to $\mathtt{E}\sigma_0^2$ to prevent scale drift. In \texttt{em\_gmm\_seq}, unseen prefixes first walk chronologically via Phase A full-covariance EKF (initialized at the mixture mean and total covariance), then refine via 4 passes of exact Phase B GMM Laplace conditioning under the frozen $(\pi_k,\bm{m}_k,\mathbf{C}_k)$.
+
+\section*{2. Empirical Results}
+\begin{itemize}
+\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
+\item \textbf{Strongest linear subspace alignment \& local retrieval on Dynamical unseen series:} \texttt{em\_gmm\_seq} achieves the \textbf{highest unseen subspace $R^2$ of all 13 arms ($0.586\pm 0.077$ vs.\ $0.387$ \texttt{online\_diag})}, the \textbf{highest unseen Top-5 neighbor overlap ($0.646\pm 0.031$)}, and $85.6\%\pm 3.6\%$ unseen 1-NN cluster accuracy, while beating \texttt{online\_diag} on unseen RMSE/LL/CRPS ($0.439 / -0.596 / 0.236$).
+\item \textbf{Tight rank compression:} On \texttt{periodic\_shape}, the hierarchical mixture collapses effective rank from $5.66$ (\texttt{online\_diag}) down to $3.10$ (\texttt{em\_gmm}) and $2.59$ (\texttt{em\_gmm\_seq}), achieving the best single-stage seen LL ($-0.339$).
+\item \textbf{Cosine vs.\ Euclidean trade-off:} Pulling series strongly toward discrete cluster prototypes sharpens local neighborhood accuracy (Top-5, 1-NN, linear $R^2$), but slightly compresses within-cluster angular spread, making global cosine Spearman $\rho$ ($0.596$) slightly lower than unimodal \texttt{em\_eb\_seq} ($0.688$).
+\end{itemize}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\caption{5-seed ablation of Hierarchical Gaussian Mixture Prior (EM+GMM) and its EKF+Laplace upgrade (EM+GMM EKF).}
+\begin{tabular}{llccccccccc}
+\toprule
+Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
+\midrule
+Periodic & Online diag & $0.227\pm0.085$ & $0.173\pm0.036$ & $0.575\pm0.095$ & $0.157\pm0.111$ & $5.66\pm0.41$ & $0.345\pm0.016$ & $0.343\pm0.009$ & $-0.351\pm0.027$ & $0.191\pm0.004$ \\
+ & EM+EB (EKF) & $0.235\pm0.060$ & $0.246\pm0.067$ & $0.650\pm0.111$ & $0.227\pm0.088$ & $5.22\pm0.37$ & $0.342\pm0.015$ & $0.341\pm0.010$ & $-0.346\pm0.034$ & $0.190\pm0.005$ \\
+ & \textbf{EM+GMM} & \textbf{$0.220\pm0.096$} & \textbf{$0.240\pm0.105$} & \textbf{$0.613\pm0.154$} & \textbf{$0.167\pm0.132$} & \textbf{$3.10\pm0.85$} & \textbf{$0.342\pm0.017$} & \textbf{$0.345\pm0.012$} & \textbf{$-0.357\pm0.038$} & \textbf{$0.192\pm0.005$} \\
+ & \textbf{EM+GMM (EKF)} & \textbf{$0.281\pm0.065$} & \textbf{$0.229\pm0.018$} & \textbf{$0.519\pm0.120$} & \textbf{$0.189\pm0.127$} & \textbf{$2.59\pm0.89$} & \textbf{$0.341\pm0.016$} & \textbf{$0.343\pm0.012$} & \textbf{$-0.351\pm0.038$} & \textbf{$0.191\pm0.005$} \\
+\midrule
+Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & $0.387\pm0.177$ & $3.60\pm0.28$ & $0.439\pm0.027$ & $0.441\pm0.039$ & $-0.600\pm0.087$ & $0.238\pm0.018$ \\
+ & EM+EB (EKF) & $0.681\pm0.082$ & $0.688\pm0.061$ & $0.825\pm0.081$ & $0.526\pm0.052$ & $3.26\pm0.34$ & $0.437\pm0.026$ & $0.433\pm0.041$ & $-0.583\pm0.087$ & $0.234\pm0.018$ \\
+ & \textbf{EM+GMM} & \textbf{$0.670\pm0.043$} & \textbf{$0.620\pm0.062$} & \textbf{$0.775\pm0.092$} & \textbf{$0.038\pm0.699$} & \textbf{$3.62\pm0.92$} & \textbf{$0.437\pm0.027$} & \textbf{$0.470\pm0.054$} & \textbf{$-0.682\pm0.120$} & \textbf{$0.254\pm0.023$} \\
+ & \textbf{EM+GMM (EKF)} & \textbf{$0.615\pm0.053$} & \textbf{$0.596\pm0.094$} & \textbf{$0.856\pm0.036$} & \textbf{$0.586\pm0.077$} & \textbf{$3.69\pm0.89$} & \textbf{$0.441\pm0.030$} & \textbf{$0.439\pm0.046$} & \textbf{$-0.596\pm0.100$} & \textbf{$0.236\pm0.020$} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{../figures/forecast_calibration.pdf}
+\vspace{-8pt}
+\caption{Upgrading \texttt{em\_gmm} to EKF+Laplace (\texttt{em\_gmm\_seq}, red diamond) eliminates the unseen dynamical RMSE gap and beats \texttt{online\_diag} on both regimes.}
+\end{figure*}
+
+\section*{3. Key Takeaway}
+Exact linearized GMM conditioning provides principled Bayesian clustering without labels, maximizing unseen subspace $R^2$ ($0.586$) and Top-5 neighbor precision ($0.646$) on dynamical series. Combining it with a multi-step representation stage (Method 6) further boosts global cosine similarity and seen forecast accuracy.
+\end{document}

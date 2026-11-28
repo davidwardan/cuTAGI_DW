@@ -1,0 +1,76 @@
+\documentclass[9pt,twocolumn]{extarticle}
+\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\usepackage[hidelinks]{hyperref}
+\setlength{\columnsep}{0.20in}
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.06}
+\newcommand{\titleblock}[2]{%
+  \twocolumn[%
+    \begin{center}
+      {\large\bfseries #1\par}\vspace{2pt}
+      {\small\color{black!70} #2\par}
+    \end{center}
+    \vspace{2pt}\hrule\vspace{5pt}
+  ]%
+}
+\begin{document}
+\titleblock{Method 6: Multi-Step Direct Objective \& Two-Stage Readout (\texttt{em\_*\_ms}, \texttt{*\_2stage})}{Amplifying persistent-identity Fisher information without sacrificing 1-step precision}
+
+\section*{1. Mathematical Formulation}
+\textbf{Why 1-step training under-identifies global shape.} When predicting only $h=1$ step ahead from lookback $\mathtt{W}=16$, recent autocorrelation $x_{i,t}$ explains most variance on \texttt{periodic\_shape}, leaving small embedding Jacobians $\bm{g}_{i,t,1}$ and weak similarity signal (all 1-step neural methods plateau around $\rho\approx 0.17\text{--}0.25$).
+
+\textbf{Direct $\mathtt{H}$-step objective (\texttt{em\_eb\_ms}, \texttt{em\_gmm\_ms}).} We widen only the linear readout layer to $\mathtt{H}=6$ direct outputs $\hat{\bm{y}}_{i,t} = [f_1,\dots,f_{\mathtt{H}}]^{\intercal}$ predicting $[x_{i,t+1},\dots,x_{i,t+\mathtt{H}}]^{\intercal}$ simultaneously. Calling \texttt{Sequential.input\_sensitivity(h)} for $h=0,\dots,\mathtt{H}-1$ forms the tied Jacobian matrix $\mathbf{G}_{i,t} \in \mathbb{R}^{\mathtt{H}\times\mathtt{E}}$, and the E-step accumulates multi-horizon Fisher information:
+$$\bm{\Lambda}_i = \sum_{t\in\mathcal{T}_i}\sum_{h=1}^{\mathtt{H}} \frac{\bm{g}_{i,t,h}\bm{g}_{i,t,h}^{\intercal}}{v^{\text{net}}_{i,t,h}+\hat{\sigma}^2_{\text{ale},h}}, \qquad \bm{\eta}_i = \sum_{t\in\mathcal{T}_i}\sum_{h=1}^{\mathtt{H}} \frac{\tilde{y}_{i,t,h}\,\bm{g}_{i,t,h}}{v^{\text{net}}_{i,t,h}+\hat{\sigma}^2_{\text{ale},h}}.$$
+Here per-horizon noise $\hat{\sigma}^2_{\text{ale},h}$ is calibrated independently on \texttt{cal}. During the cuTAGI M-step, step-1 training noise is anchored at $0.25$ and longer horizons are weighted by $\sigma^2_{\text{train},h} = 0.25\,\operatorname{clip}(\hat{\sigma}^2_{\text{ale},h}/\hat{\sigma}^2_{\text{ale},1},\, 1,\, 10)$ so noisier distant shocks never drown out near-term dynamics.
+
+\textbf{Two-stage decoupled forecaster (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage}).} Multi-step training dramatically strengthens embedding similarity, but sharing 24 hidden units across 6 horizons slightly degrades single-step accuracy ($0.342 \to 0.359$ on Periodic). The two-stage architecture decouples representation from 1-step forecasting with zero leakage:
+\begin{enumerate}
+\setlength{\itemsep}{1pt}\setlength{\leftmargin}{12pt}
+\item \textbf{Stage 1 (Multi-step Encoder):} Fit the $\mathtt{H}=6$ EM+EB (or EM+GMM) LSTM on \texttt{fit}/\texttt{cal}/\texttt{val}; infer frozen Gaussian embeddings $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ for seen series (from \texttt{fit}) and unseen series (from \texttt{prefix} via EKF+Laplace).
+\item \textbf{Stage 2 (Dedicated 1-Step cuTAGI Forecaster):} Freeze Stage-1 embeddings and train a dedicated 1-step ($\mathtt{H}=1$) 24-unit cuTAGI LSTM on \texttt{fit} via \texttt{forecast\_with\_embeddings}, selecting checkpoints on \texttt{val} and calibrating $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}. Test predictions propagate full Stage-1 embedding uncertainty: $\sigma^2_{\text{epi},i,t} = v^{\text{net,S2}}_{i,t} + \bm{g}_{i,t}^{\text{S2}\intercal}\bm{\Sigma}_{\bm{E}_i}\bm{g}_{i,t}^{\text{S2}}$.
+\end{enumerate}
+
+\section*{2. Empirical Results}
+\begin{itemize}
+\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
+\item \textbf{Best neural similarity across both regimes:} On \texttt{periodic\_shape}, \texttt{em\_eb\_ms} and \texttt{em\_eb\_ms\_2stage} lift unseen $\rho$ by $+68\text{--}75\%$ over \texttt{online\_diag} ($0.173 \to 0.290\text{--}0.302$), unseen 1-NN from $57.5\% \to \mathbf{79.4\text{--}80.0\%}$, unseen $R^2$ from $0.157 \to \mathbf{0.299}$, and unseen donor-swap gain from $7.0\% \to \mathbf{19.0\%}$.
+\item \textbf{Top dynamical representation \& exact rank:} \texttt{em\_eb\_ms\_2stage} achieves the \textbf{highest unseen similarity $\rho$ ($0.697\pm 0.044$)} and \textbf{highest donor gain ($57.1\%$)} of all 13 arms; \texttt{em\_gmm\_ms\_2stage} achieves the \textbf{highest unseen 1-NN ($86.3\%$)} and exact effective rank $\mathbf{3.01\pm 0.62}$ (true $=3$).
+\item \textbf{Forecast recovery:} Stage 2 recovers 1-step precision completely—\texttt{em\_gmm\_ms\_2stage} gets the \textbf{best seen Periodic RMSE/LL/CRPS ($0.337/-0.326/0.187$)} of all 13 arms, and both 2-stage arms beat \texttt{online\_diag} on unseen Dynamical RMSE ($0.437\text{--}0.438$ vs.\ $0.441$) and LL ($-0.596\text{--}-0.599$ vs.\ $-0.600$).
+\end{itemize}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\caption{5-seed comparison of Multi-Step (H=6) and Two-Stage Decoupled 1-Step arms against Online Diagonal baseline.}
+\begin{tabular}{llccccccccc}
+\toprule
+Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
+\midrule
+Periodic & Online diag & $0.227\pm0.085$ & $0.173\pm0.036$ & $0.575\pm0.095$ & $0.157\pm0.111$ & $5.66\pm0.41$ & $0.345\pm0.016$ & $0.343\pm0.009$ & $-0.351\pm0.027$ & $0.191\pm0.004$ \\
+ & \textbf{EM+EB (MS)} & \textbf{$0.324\pm0.087$} & \textbf{$0.302\pm0.097$} & \textbf{$0.800\pm0.116$} & \textbf{$0.264\pm0.133$} & \textbf{$4.99\pm0.45$} & \textbf{$0.346\pm0.018$} & \textbf{$0.359\pm0.015$} & \textbf{$-0.397\pm0.050$} & \textbf{$0.198\pm0.006$} \\
+ & EM+GMM (MS) & $0.279\pm0.054$ & $0.241\pm0.079$ & $0.700\pm0.130$ & $0.090\pm0.064$ & $5.06\pm0.54$ & $0.345\pm0.015$ & $0.359\pm0.017$ & $-0.400\pm0.059$ & $0.198\pm0.007$ \\
+ & \textbf{2-Stage EB} & \textbf{$0.299\pm0.107$} & \textbf{$0.290\pm0.067$} & \textbf{$0.794\pm0.105$} & \textbf{$0.299\pm0.055$} & \textbf{$4.86\pm0.58$} & \textbf{$0.340\pm0.014$} & \textbf{$0.348\pm0.011$} & \textbf{$-0.364\pm0.034$} & \textbf{$0.194\pm0.006$} \\
+ & \textbf{2-Stage GMM} & \textbf{$0.242\pm0.079$} & \textbf{$0.232\pm0.075$} & \textbf{$0.713\pm0.081$} & \textbf{$0.296\pm0.104$} & \textbf{$5.15\pm0.29$} & \textbf{$0.337\pm0.014$} & \textbf{$0.344\pm0.009$} & \textbf{$-0.351\pm0.026$} & \textbf{$0.191\pm0.005$} \\
+\midrule
+Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & $0.387\pm0.177$ & $3.60\pm0.28$ & $0.439\pm0.027$ & $0.441\pm0.039$ & $-0.600\pm0.087$ & $0.238\pm0.018$ \\
+ & \textbf{EM+EB (MS)} & \textbf{$0.669\pm0.034$} & \textbf{$0.690\pm0.047$} & \textbf{$0.844\pm0.058$} & \textbf{$0.468\pm0.035$} & \textbf{$3.32\pm0.53$} & \textbf{$0.462\pm0.036$} & \textbf{$0.471\pm0.029$} & \textbf{$-0.672\pm0.065$} & \textbf{$0.258\pm0.015$} \\
+ & EM+GMM (MS) & $0.647\pm0.044$ & $0.668\pm0.057$ & $0.769\pm0.084$ & $0.374\pm0.212$ & $2.97\pm0.64$ & $0.464\pm0.037$ & $0.482\pm0.032$ & $-0.698\pm0.070$ & $0.264\pm0.016$ \\
+ & \textbf{2-Stage EB} & \textbf{$0.669\pm0.036$} & \textbf{$0.697\pm0.044$} & \textbf{$0.856\pm0.068$} & \textbf{$0.515\pm0.103$} & \textbf{$3.39\pm0.54$} & \textbf{$0.444\pm0.030$} & \textbf{$0.438\pm0.039$} & \textbf{$-0.599\pm0.089$} & \textbf{$0.239\pm0.019$} \\
+ & \textbf{2-Stage GMM} & \textbf{$0.655\pm0.036$} & \textbf{$0.672\pm0.045$} & \textbf{$0.863\pm0.098$} & \textbf{$0.455\pm0.180$} & \textbf{$3.01\pm0.62$} & \textbf{$0.451\pm0.036$} & \textbf{$0.437\pm0.038$} & \textbf{$-0.596\pm0.080$} & \textbf{$0.238\pm0.019$} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{../figures/embedding_geometry_dynamical.pdf}
+\vspace{-8pt}
+\caption{2D PCA of \texttt{dynamical\_response} embeddings (seed 11; $\bullet$ seen, $\triangle$ unseen). \texttt{2-Stage EB} recovers the 4-cluster tetrahedral layout cleanly.}
+\end{figure*}
+
+\section*{3. Key Takeaway}
+Multi-step supervision is the single strongest driver of embedding similarity recovery, and decoupling a dedicated 1-step Stage-2 forecaster eliminates its 1-step accuracy penalty, yielding simultaneously strong similarity geometry and calibrated forecasts.
+\end{document}

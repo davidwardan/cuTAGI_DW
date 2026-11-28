@@ -1,0 +1,71 @@
+\documentclass[9pt,twocolumn]{extarticle}
+\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\usepackage[hidelinks]{hyperref}
+\setlength{\columnsep}{0.20in}
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.06}
+\newcommand{\titleblock}[2]{%
+  \twocolumn[%
+    \begin{center}
+      {\large\bfseries #1\par}\vspace{2pt}
+      {\small\color{black!70} #2\par}
+    \end{center}
+    \vspace{2pt}\hrule\vspace{5pt}
+  ]%
+}
+\begin{document}
+\titleblock{Method 7: Analytical Repeated-Cycle Empirical-Bayes Reference (\texttt{cycle\_pca\_ref})}{Whitened-PCA seasonal factor model contrasting periodic and dynamical regimes}
+
+\section*{1. Mathematical Formulation}
+\texttt{cycle\_pca\_ref} serves as a non-neural analytical benchmark implementing the repeated-cycle empirical-Bayes model previously validated on weekly HQ sensors. It assumes every series $i$ repeats a calendar-aligned cycle of known period $\mathtt{P}=24$. Letting $\bm{x}_{i,c} \in \mathbb{R}^{\mathtt{P}}$ denote series $i$'s standardized readings in complete cycle $c \in \{1,\dots,\mathtt{C}\}$, the generative model is:
+$$\bm{x}_{i,c} = \bm{\mu} + \mathbf{B}\bm{z}_i + \bm{\epsilon}_{i,c}, \qquad \bm{Z}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Lambda}), \qquad \bm{E}_{i,c} \sim \mathcal{N}(\mathbf{0}, \mathbf{R}),$$
+where $\bm{\mu}\in\mathbb{R}^{\mathtt{P}}$ is the shared mean cycle, $\mathbf{B}\in\mathbb{R}^{\mathtt{P}\times d}$ ($d=4$) contains the shared shape basis directions, $\bm{\Lambda}=\operatorname{diag}(\lambda_1,\dots,\lambda_d)$ is the diagonal prior variance of series coordinates $\bm{z}_i$, and $\mathbf{R}\in\mathbb{R}^{\mathtt{P}\times\mathtt{P}}$ captures correlated within-cycle noise.
+
+\textbf{Empirical-Bayes basis estimation (seen \texttt{fit} cycles only).} Let $\bar{\bm{x}}_i = \frac{1}{\mathtt{C}}\sum_{c=1}^{\mathtt{C}}\bm{x}_{i,c}$ be series $i$'s mean training cycle and $\bm{\mu} = \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\bar{\bm{x}}_i$. Within-cycle departures estimate the shrunk noise covariance:
+$$\hat{\mathbf{R}}_{\text{emp}} = \frac{1}{\mathtt{N}_{\text{seen}}(\mathtt{C}-1)}\sum_{i,c}(\bm{x}_{i,c}-\bar{\bm{x}}_i)(\bm{x}_{i,c}-\bar{\bm{x}}_i)^{\intercal},$$
+$$\mathbf{R} = 0.85\,\hat{\mathbf{R}}_{\text{emp}} + 0.15\operatorname{diag}(\hat{\mathbf{R}}_{\text{emp}}) + 10^{-4}\mathbf{I}_{\mathtt{P}} = \mathbf{L}\mathbf{L}^{\intercal}.$$
+Applying SVD to the whitened series averages $\mathbf{L}^{-1}(\bar{\bm{x}}_i - \bm{\mu})$ yields leading right singular vectors $\mathbf{V}_d$ and sample eigenvalues $\{\tilde{\lambda}_j\}_{j=1}^{d}$. Mapping back gives $\mathbf{B} = \mathbf{L}\mathbf{V}_d$ and noise-corrected prior variances $\lambda_j = \max(\tilde{\lambda}_j - 1/\mathtt{C},\, 10^{-3})$.
+
+\textbf{Exact Gaussian conditioning and curve forecasting.} Given $\mathtt{C}_i$ complete pre-test cycles for a seen or unseen series $i$, the exact posterior is:
+$$\bm{\Sigma}_{\bm{Z}_i} = \big(\bm{\Lambda}^{-1} + \mathtt{C}_i \mathbf{B}^{\intercal}\mathbf{R}^{-1}\mathbf{B}\big)^{-1}, \qquad \bm{\mu}_{\bm{Z}_i} = \bm{\Sigma}_{\bm{Z}_i}\sum_{c=1}^{\mathtt{C}_i}\mathbf{B}^{\intercal}\mathbf{R}^{-1}(\bm{x}_{i,c}-\bm{\mu}).$$
+For a test target at phase $p = t \bmod \mathtt{P}$, the predictive distribution is $\hat{y}_{i,t} = \mu_p + \mathbf{B}_{p,:}\bm{\mu}_{\bm{Z}_i}$ with epistemic variance $\sigma^2_{\text{epi},i,t} = \mathbf{B}_{p,:}\bm{\Sigma}_{\bm{Z}_i}\mathbf{B}_{p,:}^{\intercal}$ and calibrated aleatoric variance $\hat{\sigma}^2_{\text{ale}}$ fitted on \texttt{cal}.
+
+\section*{2. Empirical Contrast Across the Two Regimes}
+\textbf{Regime 1 (\texttt{periodic\_shape}):} Because the data strictly follow a 24-step cycle, \texttt{cycle\_pca\_ref} sets the analytical similarity ceiling: unseen Spearman $\rho=0.855$, unseen 1-NN $=98.8\%$, unseen subspace $R^2=0.922$, and effective rank $2.89$ (true $=3$). However, because it predicts only the static seasonal curve without autoregressive dynamics, its 1-step forecast error is substantially worse than every LSTM arm (unseen RMSE $0.384$, LL $-0.463$ vs.\ $0.341 / -0.346$ for \texttt{em\_eb\_seq}).
+
+\textbf{Regime 2 (\texttt{dynamical\_response}):} Because series are non-periodic and driven by independent exogenous forcings $u_{i,t}$, calendar phase carries zero information. \texttt{cycle\_pca\_ref} collapses completely to random noise: seen $\rho=-0.002$, unseen $\rho=-0.015$, unseen 1-NN $=20.0\%$ (chance $=25\%$), unseen $R^2=-0.058$, and unseen RMSE $=1.119$ (worse than predicting zero).
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\caption{5-seed comparison of Analytical Repeated-Cycle PCA against neural cuTAGI embedding methods.}
+\begin{tabular}{llccccccccc}
+\toprule
+Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
+\midrule
+Periodic & Online diag & $0.227\pm0.085$ & $0.173\pm0.036$ & $0.575\pm0.095$ & $0.157\pm0.111$ & $5.66\pm0.41$ & $0.345\pm0.016$ & $0.343\pm0.009$ & $-0.351\pm0.027$ & $0.191\pm0.004$ \\
+ & EM+EB (EKF) & $0.235\pm0.060$ & $0.246\pm0.067$ & $0.650\pm0.111$ & $0.227\pm0.088$ & $5.22\pm0.37$ & $0.342\pm0.015$ & $0.341\pm0.010$ & $-0.346\pm0.034$ & $0.190\pm0.005$ \\
+ & 2-Stage EB & $0.299\pm0.107$ & $0.290\pm0.067$ & $0.794\pm0.105$ & $0.299\pm0.055$ & $4.86\pm0.58$ & $0.340\pm0.014$ & $0.348\pm0.011$ & $-0.364\pm0.034$ & $0.194\pm0.006$ \\
+ & \textbf{Cycle PCA} & \textbf{$0.851\pm0.042$} & \textbf{$0.855\pm0.035$} & \textbf{$0.988\pm0.017$} & \textbf{$0.922\pm0.021$} & \textbf{$2.89\pm0.10$} & \textbf{$0.382\pm0.012$} & \textbf{$0.384\pm0.018$} & \textbf{$-0.463\pm0.049$} & \textbf{$0.213\pm0.009$} \\
+\midrule
+Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & $0.387\pm0.177$ & $3.60\pm0.28$ & $0.439\pm0.027$ & $0.441\pm0.039$ & $-0.600\pm0.087$ & $0.238\pm0.018$ \\
+ & EM+EB (EKF) & $0.681\pm0.082$ & $0.688\pm0.061$ & $0.825\pm0.081$ & $0.526\pm0.052$ & $3.26\pm0.34$ & $0.437\pm0.026$ & $0.433\pm0.041$ & $-0.583\pm0.087$ & $0.234\pm0.018$ \\
+ & 2-Stage EB & $0.669\pm0.036$ & $0.697\pm0.044$ & $0.856\pm0.068$ & $0.515\pm0.103$ & $3.39\pm0.54$ & $0.444\pm0.030$ & $0.438\pm0.039$ & $-0.599\pm0.089$ & $0.239\pm0.019$ \\
+ & \textbf{Cycle PCA} & \textbf{$-0.002\pm0.021$} & \textbf{$-0.015\pm0.032$} & \textbf{$0.200\pm0.072$} & \textbf{$-0.058\pm0.027$} & \textbf{$3.33\pm0.22$} & \textbf{$1.114\pm0.049$} & \textbf{$1.119\pm0.049$} & \textbf{$-1.535\pm0.044$} & \textbf{$0.632\pm0.028$} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{../figures/data_setup_dynamical.pdf}
+\vspace{-8pt}
+\caption{Why \texttt{cycle\_pca\_ref} fails on \texttt{dynamical\_response}: raw trajectories (left) share no fixed period, while latent clusters differ purely in impulse-response dynamics (right).}
+\end{figure*}
+
+\section*{3. Key Takeaway}
+\texttt{cycle\_pca\_ref} is near-optimal for discovering static periodic shape similarity (and previously excelled when paired with a residual LSTM on weekly HQ), but fails completely when similarity resides in temporal dynamics or exogenous response—precisely where neural EM/EKF/2-Stage cuTAGI embeddings shine.
+\end{document}
