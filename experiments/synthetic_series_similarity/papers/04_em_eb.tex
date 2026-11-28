@@ -1,56 +1,73 @@
-\documentclass[9pt,twocolumn]{extarticle}
-\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
-\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\documentclass[9pt]{extarticle}
+\usepackage[margin=0.58in,top=0.48in,bottom=0.48in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor,tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
 \usepackage[hidelinks]{hyperref}
-\setlength{\columnsep}{0.20in}
-\setlength{\parskip}{2pt}
+\setlength{\parskip}{3pt}
 \setlength{\parindent}{0pt}
-\renewcommand{\arraystretch}{1.06}
+\renewcommand{\arraystretch}{1.05}
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{-5pt}{2pt}{\normalsize\bfseries}}
+\makeatother
+\tikzset{
+  box/.style={draw=black!75, rounded corners=2pt, fill=blue!5, inner sep=3.5pt,
+              font=\scriptsize, align=center, minimum height=18pt},
+  prior/.style={draw=teal!80!black, rounded corners=2pt, fill=teal!7, inner sep=3.5pt,
+                font=\scriptsize, align=center, minimum height=18pt},
+  warn/.style={draw=red!75!black, rounded corners=2pt, fill=red!6, inner sep=3.5pt,
+               font=\scriptsize, align=center, minimum height=18pt},
+  outbox/.style={draw=orange!80!black, rounded corners=2pt, fill=orange!8, inner sep=3.5pt,
+                 font=\scriptsize, align=center, minimum height=18pt},
+  arr/.style={-{Latex[length=4.5pt]}, semithick, draw=black!80},
+  darr/.style={-{Latex[length=4.5pt]}, semithick, dashed, draw=black!65},
+  lbl/.style={font=\tiny, fill=white, inner sep=1pt}
+}
 \newcommand{\titleblock}[2]{%
-  \twocolumn[%
-    \begin{center}
-      {\large\bfseries #1\par}\vspace{2pt}
-      {\small\color{black!70} #2\par}
-    \end{center}
-    \vspace{2pt}\hrule\vspace{5pt}
-  ]%
+  \begin{center}
+    {\large\bfseries #1\par}\vspace{2pt}
+    {\small\color{black!70} #2\par}
+  \end{center}
+  \vspace{1pt}\hrule\vspace{5pt}
 }
 \begin{document}
-\titleblock{Method 4: Empirical-Bayes Prior Shrinkage \& EKF+Laplace Inference (\texttt{em\_eb}, \texttt{em\_eb\_seq})}{Rotation-invariant ARD covariance shrinkage and sequential nonlinear prefix convergence}
+\titleblock{Method 4: Empirical-Bayes Prior Shrinkage and EKF+Laplace (\texttt{em\_eb}, \texttt{em\_eb\_seq})}{Rotation-invariant ARD covariance shrinkage and sequential nonlinear prefix inference}
 
-\section*{1. Mathematical Formulation}
-This method introduces two principled Bayesian upgrades on top of \texttt{em\_full}: (i) a rotation-invariant Empirical-Bayes (EB) prior covariance to collapse nuisance dimensions, and (ii) a sequential full-covariance EKF + iterated Laplace prefix encoder (\texttt{em\_eb\_seq}) to guarantee nonlinear mode convergence on unseen series.
+\section*{1. Model and Update Equations}
+This method adds two targeted components to \texttt{em\_full}: a rotation-invariant Empirical-Bayes (EB) prior covariance to collapse nuisance coordinates, and a two-phase EKF+Laplace encoder (\texttt{em\_eb\_seq}) to reach the exact nonlinear mode on unseen prefixes.
 
-\textbf{Rotation-invariant trace-normalized EB prior (\texttt{em\_eb}).} Because LSTM input weights can rotate the latent subspace arbitrarily, diagonal ARD can fail to prune rotated nuisance directions. Instead, after each seen-series E-step we update the full shared prior covariance $\bm{\Sigma}_0 \in \mathbb{R}^{\mathtt{E}\times\mathtt{E}}$:
-$$\tilde{\bm{\Sigma}}_0 = \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\Big(\bm{\mu}_{\bm{E}_i}\bm{\mu}_{\bm{E}_i}^{\intercal} + \bm{\Sigma}_{\bm{E}_i}\Big) + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}},$$
-followed by \emph{trace normalization} to preserve the total prior variance budget $\mathtt{E}\sigma_0^2 = 0.8$:
-$$\bm{\Sigma}_0 \leftarrow \frac{\mathtt{E}\sigma_0^2}{\operatorname{tr}(\tilde{\bm{\Sigma}}_0)}\,\tilde{\bm{\Sigma}}_0 + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \qquad \epsilon_{\text{floor}}=10^{-4}.$$
-Trace normalization prevents scale non-identifiability drift ($\bm{e}_i \to \alpha\bm{e}_i$, $\mathbf{W}^{e}\to\alpha^{-1}\mathbf{W}^{e}$) that otherwise saturates LSTM gates, while reallocating prior variance from uninformative directions (whose eigenvalues contract toward $\epsilon_{\text{floor}}$) into the active 3D subspace.
+\begin{center}
+\begin{tikzpicture}[node distance=14pt]
+  \node[box] (em) {Seen EM loop\\($\bm{\Theta} \leftrightarrow \bm{E}_i$)};
+  \node[prior, right=22pt of em] (eb) {Trace-norm EB prior\\$\bm{\Sigma}_0 \leftarrow \frac{\mathtt{E}\sigma_0^2}{\operatorname{tr}(\tilde{\bm{\Sigma}}_0)}\tilde{\bm{\Sigma}}_0$};
+  \node[box, right=42pt of eb, fill=blue!9] (pha) {\textbf{Unseen Phase A}\\Chronological EKF\\(chunks of 10 steps)};
+  \node[outbox, right=28pt of pha] (phb) {\textbf{Unseen Phase B}\\4-pass Laplace\\from frozen $\bm{\Sigma}_0$};
+  \draw[arr] (em.15) to[bend left=14] (eb.165);
+  \draw[arr] (eb.195) to[bend left=14] (em.-15);
+  \draw[darr] (eb) -- node[lbl, above=2pt] {freeze $\bm{\Theta},\bm{\Sigma}_0$} (pha);
+  \draw[arr] (pha) -- node[lbl, above=2pt] {$\bm{m}_i^{\text{ekf}}$} (phb);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Sequential EKF + Iterated Laplace prefix inference (\texttt{em\_eb\_seq}).} To fix under-convergence of 2-pass batch linearization from $\mathbf{0}$ on nonlinear unseen dynamics, we replace unseen prefix inference with two phases (and use $4$ damped passes on seen E-steps):
+\textbf{Trace-normalized EB prior (\texttt{em\_eb}).} Because LSTM weights can rotate the latent subspace, diagonal ARD misses rotated nuisance axes. After each seen-series E-step, we form the full posterior second moment and normalize its trace to the fixed budget $\mathtt{E}\sigma_0^2 = 0.8$:
+$$\tilde{\bm{\Sigma}}_0 = \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\Big(\bm{\mu}_{\bm{E}_i}\bm{\mu}_{\bm{E}_i}^{\intercal} + \bm{\Sigma}_{\bm{E}_i}\Big) + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \qquad \bm{\Sigma}_0 \leftarrow \frac{\mathtt{E}\sigma_0^2}{\operatorname{tr}(\tilde{\bm{\Sigma}}_0)}\,\tilde{\bm{\Sigma}}_0 + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \quad \epsilon_{\text{floor}}=10^{-4}.$$
+Trace normalization blocks scale drift ($\bm{e}_i \to \alpha\bm{e}_i$, $\mathbf{W}^{e}\to\alpha^{-1}\mathbf{W}^{e}$) that would saturate LSTM gates, while shifting prior variance from uninformative directions into the active 3D subspace.
+
+\textbf{Sequential EKF + Iterated Laplace (\texttt{em\_eb\_seq}).} Seen E-steps run four damped Gauss-Newton passes ($\lambda_{\text{damp}}=0.6$). Unseen prefixes infer $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ in two phases under the frozen LSTM and frozen $\bm{\Sigma}_0$:
 \begin{enumerate}
-\setlength{\itemsep}{2pt}\setlength{\leftmargin}{12pt}
-\item \textbf{Phase A (Chronological Full-Covariance EKF Walk):} Initialize $(\bm{\Lambda}_i^{(0)}, \bm{\eta}_i^{(0)}) = (\bm{\Sigma}_0^{-1}, \mathbf{0})$ and step chronologically across prefix chunks $b=1,\dots,\mathtt{B}_{\text{pre}}$ of width $10$. Linearizing each chunk at the running mean $\bm{m}_i^{(b-1)}$ gives $(\Delta\bm{\Lambda}_{i,b}, \Delta\bm{\eta}_{i,b})$ and updates:
-$$\bm{\Lambda}_i^{(b)} = \bm{\Lambda}_i^{(b-1)} + \Delta\bm{\Lambda}_{i,b}, \qquad \bm{\eta}_i^{(b)} = \bm{\eta}_i^{(b-1)} + \Delta\bm{\eta}_{i,b},$$
-$$\bm{m}_i^{(b)} = 0.25\,\bm{m}_i^{(b-1)} + 0.75\,(\bm{\Lambda}_i^{(b)})^{-1}\bm{\eta}_i^{(b)}.$$
-\item \textbf{Phase B (Order-Invariant Iterated Laplace Refinement):} Starting from $\bm{m}_i^{(\mathtt{B}_{\text{pre}})}$, perform $4$ damped Gauss-Newton passes ($\lambda_{\text{damp}}=0.6$) over the full prefix from the frozen shared prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$, erasing chunk-order dependence while locking onto the exact nonlinear Laplace mode $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$.
+\setlength{\itemsep}{1pt}
+\item \textbf{Phase A (Chronological full-covariance EKF walk):} Initialize $(\bm{\Lambda}_i^{(0)}, \bm{\eta}_i^{(0)}) = (\bm{\Sigma}_0^{-1}, \mathbf{0})$ and march across chronological prefix chunks $b=1,\dots,\mathtt{B}_{\text{pre}}$ of width $10$. Linearizing chunk $b$ at $\bm{m}_i^{(b-1)}$ gives $(\Delta\bm{\Lambda}_{i,b}, \Delta\bm{\eta}_{i,b})$ and updates:
+$$\bm{\Lambda}_i^{(b)} = \bm{\Lambda}_i^{(b-1)} + \Delta\bm{\Lambda}_{i,b}, \qquad \bm{\eta}_i^{(b)} = \bm{\eta}_i^{(b-1)} + \Delta\bm{\eta}_{i,b}, \qquad \bm{m}_i^{(b)} = 0.25\,\bm{m}_i^{(b-1)} + 0.75\,(\bm{\Lambda}_i^{(b)})^{-1}\bm{\eta}_i^{(b)}.$$
+\item \textbf{Phase B (Order-invariant Laplace refinement):} Starting from $\bm{m}_i^{(\mathtt{B}_{\text{pre}})}$, run four damped Gauss-Newton passes ($\lambda_{\text{damp}}=0.6$) over the full prefix from the frozen prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$. Phase B removes chunk-order dependence and locks onto the nonlinear full-covariance mode.
 \end{enumerate}
 
-\section*{2. Empirical Results}
-\textbf{Rank collapse:} Trace-normalized EB shrinkage collapses effective rank immediately from $6.52 \to 5.21$ (Periodic) and $4.65 \to 3.26$ (Dynamical, matching true rank $3$).
+\section*{2. Results}
+Trace-normalized EB shrinkage cuts effective rank immediately ($6.52 \to 5.21$ on Periodic; $4.65 \to 3.26$ on Dynamical, matching true rank $3$). Adding EKF+Laplace (\texttt{em\_eb\_seq}) removes the unseen dynamical error gap and delivers the \textbf{best unseen 1-step forecasts of all 13 arms on both regimes}: Periodic unseen RMSE $0.341$, LL $-0.346$, CRPS $0.190$ (unseen $\rho$ up $+42\%$ over \texttt{online\_diag}, $0.173 \to 0.246$); Dynamical unseen RMSE $0.433$ (vs.\ $0.441$ \texttt{online\_diag}), LL $-0.583$, CRPS $0.234$, unseen $\rho=0.688$, and unseen subspace $R^2=0.526 \pm 0.052$ (vs.\ $0.387 \pm 0.177$).
 
-\textbf{Breakthrough from EKF+Laplace (\texttt{em\_eb\_seq}):} Adding sequential EKF+Laplace resolves the unseen dynamical gap completely and delivers the \textbf{best unseen 1-step probabilistic forecasts across all 13 arms on both regimes}:
-\begin{itemize}
-\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
-\item \texttt{periodic\_shape}: Unseen RMSE $0.341$, MAE $0.266$, LL $-0.346$, CRPS $0.190$; unseen $\rho$ jumps $+42\%$ over \texttt{online\_diag} ($0.173 \to 0.246$), unseen $R^2$ rises $0.157 \to 0.227$.
-\item \texttt{dynamical\_response}: Unseen RMSE drops $0.470 \to \mathbf{0.433}$ (beating \texttt{online\_diag}'s $0.441$), unseen LL jumps $-0.680 \to \mathbf{-0.583}$, CRPS drops $0.255 \to \mathbf{0.234}$, unseen $\rho$ rises to $0.688$, and unseen subspace $R^2$ leaps from $0.013 \to \mathbf{0.526\pm 0.052}$ (vs.\ $0.387\pm 0.177$ for \texttt{online\_diag}).
-\end{itemize}
-
-\begin{table*}[t]
+\begin{table}[htbp]
 \centering
 \scriptsize
 \setlength{\tabcolsep}{3.2pt}
-\caption{5-seed ablation of Trace-Normalized Empirical-Bayes Prior (EM+EB) and Sequential EKF+Laplace Prefix Inference (EM+EB EKF).}
+\caption{Trace-Normalized Empirical-Bayes Prior (EM+EB) and Sequential EKF+Laplace upgrade (EM+EB EKF), 5 seeds.}
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -66,15 +83,12 @@ Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & 
  & \textbf{EM+EB (EKF)} & \textbf{$0.681\pm0.082$} & \textbf{$0.688\pm0.061$} & \textbf{$0.825\pm0.081$} & \textbf{$0.526\pm0.052$} & \textbf{$3.26\pm0.34$} & \textbf{$0.437\pm0.026$} & \textbf{$0.433\pm0.041$} & \textbf{$-0.583\pm0.087$} & \textbf{$0.234\pm0.018$} \\
 \bottomrule
 \end{tabular}
-\end{table*}
+\end{table}
 
-\begin{figure}[h]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{../figures/unseen_forecast_uncertainty.pdf}
-\vspace{-10pt}
-\caption{Unseen \texttt{dynamical\_response} test series (seed 11) with \texttt{em\_eb\_seq}: nested $\pm 1\sigma_{\text{epi}}$ (blue) and $\pm 1\sigma_{\text{total}}$ (green) bands track observations cleanly.}
+\includegraphics[width=0.50\linewidth]{../figures/unseen_forecast_uncertainty.pdf}
+\vspace{-6pt}
+\caption{Unseen \texttt{dynamical\_response} test trajectory (seed 11) from \texttt{em\_eb\_seq}, showing nested $\pm 1\sigma_{\text{epi}}$ (blue) and $\pm 1\sigma_{\text{total}}$ (green) bands.}
 \end{figure}
-
-\section*{3. Key Takeaway}
-\texttt{em\_eb\_seq} is the strongest single-stage 1-step method overall: trace-normalized EB shrinkage removes nuisance dimensions without gate saturation, and EKF+Laplace brings nonlinear unseen-series inference to exact full-covariance convergence.
 \end{document}

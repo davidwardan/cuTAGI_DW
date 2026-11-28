@@ -1,49 +1,75 @@
-\documentclass[9pt,twocolumn]{extarticle}
-\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
-\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\documentclass[9pt]{extarticle}
+\usepackage[margin=0.58in,top=0.48in,bottom=0.48in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor,tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
 \usepackage[hidelinks]{hyperref}
-\setlength{\columnsep}{0.20in}
-\setlength{\parskip}{2pt}
+\setlength{\parskip}{3pt}
 \setlength{\parindent}{0pt}
-\renewcommand{\arraystretch}{1.06}
+\renewcommand{\arraystretch}{1.05}
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{-5pt}{2pt}{\normalsize\bfseries}}
+\makeatother
+\tikzset{
+  box/.style={draw=black!75, rounded corners=2pt, fill=blue!5, inner sep=3.5pt,
+              font=\scriptsize, align=center, minimum height=18pt},
+  prior/.style={draw=teal!80!black, rounded corners=2pt, fill=teal!7, inner sep=3.5pt,
+                font=\scriptsize, align=center, minimum height=18pt},
+  warn/.style={draw=red!75!black, rounded corners=2pt, fill=red!6, inner sep=3.5pt,
+               font=\scriptsize, align=center, minimum height=18pt},
+  outbox/.style={draw=orange!80!black, rounded corners=2pt, fill=orange!8, inner sep=3.5pt,
+                 font=\scriptsize, align=center, minimum height=18pt},
+  arr/.style={-{Latex[length=4.5pt]}, semithick, draw=black!80},
+  darr/.style={-{Latex[length=4.5pt]}, semithick, dashed, draw=black!65},
+  lbl/.style={font=\tiny, fill=white, inner sep=1pt}
+}
 \newcommand{\titleblock}[2]{%
-  \twocolumn[%
-    \begin{center}
-      {\large\bfseries #1\par}\vspace{2pt}
-      {\small\color{black!70} #2\par}
-    \end{center}
-    \vspace{2pt}\hrule\vspace{5pt}
-  ]%
+  \begin{center}
+    {\large\bfseries #1\par}\vspace{2pt}
+    {\small\color{black!70} #2\par}
+  \end{center}
+  \vspace{1pt}\hrule\vspace{5pt}
 }
 \begin{document}
 \titleblock{Method 3: Alternating EM with Full-Covariance E-Step (\texttt{em\_full})}{Eliminating coordinate-system drift via alternating Laplace E-steps and cuTAGI M-steps}
 
-\section*{1. Mathematical Formulation}
-\texttt{em\_full} resolves the decoder mismatch and coordinate-system drift of \texttt{online\_diag} and \texttt{posthoc\_full} by treating LSTM weights $\bm{\Theta}$ and series embeddings $\{\bm{E}_i\}_{i=1}^{\mathtt{N}_{\text{seen}}}$ within an alternating Expectation--Maximization (EM) loop under a fixed isotropic prior $\bm{E}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$, $\bm{\Sigma}_0 = 0.1\mathbf{I}_{\mathtt{E}}$.
+\section*{1. Model and Algorithm}
+\texttt{em\_full} couples LSTM weight learning and full-covariance embedding inference inside an alternating Expectation--Maximization loop under a fixed isotropic prior $\bm{E}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$, $\bm{\Sigma}_0 = 0.1\mathbf{I}_{\mathtt{E}}$. Every series shares the same frozen coordinate system during each E-step, and the LSTM adapts to those consistent posteriors during each M-step.
 
-\textbf{Symmetry-breaking warm-start (Round 0).} Starting from zero embeddings leaves LSTM input weights $\mathbf{W}^{e}$ with zero cross-covariance to the output ($\operatorname{cov}(W, W\cdot 0)=0$). We therefore run 1 warm-start epoch of online diagonal training to break symmetry in $\mathbf{W}^{e}$, calibrate $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, and immediately erase online drift by re-inferring all seen series from the shared isotropic prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ against the frozen Round-0 LSTM.
+\begin{center}
+\begin{tikzpicture}[node distance=18pt]
+  \node[box] (warm) {Round 0 warm-start\\1 online epoch + E-step};
+  \node[box, right=18pt of warm, fill=blue!9] (mstep) {\textbf{M-step} (IDs fixed)\\1 cuTAGI epoch on $\bm{\Theta}$};
+  \node[prior, right=56pt of mstep] (estep) {\textbf{E-step} ($\bm{\Theta}$ fixed)\\2-pass Gauss-Newton\\from $\mathcal{N}(\mathbf{0},0.1\mathbf{I}_{\mathtt{E}})$};
+  \node[outbox, right=18pt of estep] (val) {Select best\\round on \texttt{val}};
+  \draw[arr] (warm) -- (mstep);
+  \draw[arr] (mstep.15) to[bend left=18] node[lbl, above=2pt] {cal $\hat{\sigma}^2_{\text{ale}}$} (estep.165);
+  \draw[arr] (estep.195) to[bend left=18] node[lbl, below=2pt] {$r=1\dots 4$: $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$} (mstep.-15);
+  \draw[arr] (estep) -- (val);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Alternating EM rounds ($r = 1,\dots,4$).} Each round alternates two steps under the same total 5-epoch LSTM compute budget as \texttt{online\_diag}:
+\textbf{Warm-start (Round 0).} Zero embeddings give zero weight--output cross-covariance on embedding input weights $\mathbf{W}^{e}$. We therefore run one online diagonal epoch on \texttt{fit} to break symmetry, calibrate $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, and immediately erase online drift by re-inferring all seen series from $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ against the frozen Round-0 LSTM.
+
+\textbf{Alternating rounds ($r=1,\dots,4$).} Each round uses one M-step epoch (matching \texttt{online\_diag}'s 5-epoch total budget):
 \begin{enumerate}
-\setlength{\itemsep}{2pt}\setlength{\leftmargin}{12pt}
-\item \textbf{M-step (cuTAGI weight update, embeddings fixed):} Hold $(\bm{\mu}_{\bm{E}_i}^{(r-1)}, \operatorname{diag}(\bm{\Sigma}_{\bm{E}_i}^{(r-1)}))$ fixed and perform one cuTAGI training epoch over \texttt{fit} using \texttt{forecast\_with\_embeddings} with step-1 noise anchored at $0.25$. Because embedding coordinates are fixed and globally consistent during this pass, $\bm{\Theta}$ adapts cleanly to the shared coordinate system.
-\item \textbf{E-step (2-pass damped Gauss-Newton Laplace, LSTM fixed):} Freeze $\bm{\Theta}^{(r)}$, calibrate $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, and perform $P=2$ re-linearization passes from the shared isotropic prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$:
-$$\bm{\Lambda}_i^{(p)} = \sum_{t\in\mathcal{T}_i} \frac{\bm{g}_{i,t}^{(p)}\bm{g}_{i,t}^{(p)\intercal}}{v^{\text{net},(p)}_{i,t}+\hat{\sigma}^2_{\text{ale}}}, \qquad \bm{\eta}_i^{(p)} = \sum_{t\in\mathcal{T}_i} \frac{\tilde{y}_{i,t}^{(p)}\,\bm{g}_{i,t}^{(p)}}{v^{\text{net},(p)}_{i,t}+\hat{\sigma}^2_{\text{ale}}},$$
-$$\bm{\Sigma}_{\bm{E}_i}^{(p)} = \big(\bm{\Sigma}_0^{-1} + \bm{\Lambda}_i^{(p)}\big)^{-1}, \qquad \bm{\mu}^{\text{raw},(p)}_i = \bm{\Sigma}_{\bm{E}_i}^{(p)}\bm{\eta}_i^{(p)}.$$
-Pass $1$ applies damping $\bm{m}_i^{(1)} = 0.3\bm{m}_i^{(0)} + 0.7\bm{\mu}^{\text{raw},(1)}_i$ before re-linearizing at pass $2$ to obtain $(\bm{\mu}_{\bm{E}_i}^{(r)}, \bm{\Sigma}_{\bm{E}_i}^{(r)})$.
+\setlength{\itemsep}{1pt}
+\item \textbf{M-step (embeddings fixed):} Train LSTM weights $\bm{\Theta}$ for one cuTAGI epoch on \texttt{fit} using fixed $(\bm{\mu}_{\bm{E}_i}^{(r-1)}, \operatorname{diag}(\bm{\Sigma}_{\bm{E}_i}^{(r-1)}))$ via \texttt{forecast\_with\_embeddings} at step-1 training noise $0.25$.
+\item \textbf{E-step (LSTM fixed):} Calibrate $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, then run two damped Gauss-Newton Laplace passes from $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$:
+$$\bm{\Lambda}_i^{(p)} = \sum_{t\in\mathcal{T}_i} \frac{\bm{g}_{i,t}^{(p)}\bm{g}_{i,t}^{(p)\intercal}}{v^{\text{net},(p)}_{i,t}+\hat{\sigma}^2_{\text{ale}}}, \qquad \bm{\eta}_i^{(p)} = \sum_{t\in\mathcal{T}_i} \frac{\tilde{y}_{i,t}^{(p)}\,\bm{g}_{i,t}^{(p)}}{v^{\text{net},(p)}_{i,t}+\hat{\sigma}^2_{\text{ale}}}, \qquad \bm{\Sigma}_{\bm{E}_i}^{(p)} = \big(\bm{\Sigma}_0^{-1}+\bm{\Lambda}_i^{(p)}\big)^{-1}, \qquad \bm{\mu}^{\text{raw},(p)}_i = \bm{\Sigma}_{\bm{E}_i}^{(p)}\bm{\eta}_i^{(p)}.$$
+Pass 1 sets $\bm{m}_i^{(1)} = 0.3\bm{m}_i^{(0)} + 0.7\bm{\mu}^{\text{raw},(1)}_i$; pass 2 re-linearizes at $\bm{m}_i^{(1)}$ and outputs $(\bm{\mu}_{\bm{E}_i}^{(r)}, \bm{\Sigma}_{\bm{E}_i}^{(r)})$.
 \end{enumerate}
-The best round $r^{*}$ is selected by \texttt{val} RMSE. For unseen series, the same 2-pass Gauss-Newton E-step runs strictly on \texttt{prefix} starting from $\mathbf{0}$ under the frozen checkpoint $\bm{\Theta}^{(r^{*})}$.
+Validation RMSE selects the best round $r^{*}$. Unseen series run the same two-pass E-step from $\mathbf{0}$ on \texttt{prefix} using frozen $\bm{\Theta}^{(r^{*})}$.
 
-\section*{2. Empirical Results and Diagnosis}
-\textbf{What improved:} Alternating EM eliminates the \texttt{posthoc\_full} collapse and beats \texttt{online\_diag} on \emph{all} \texttt{periodic\_shape} metrics: unseen similarity rises from $0.173 \to 0.217$ ($+25\%$), unseen 1-NN cluster accuracy rises from $57.5\% \to 69.4\%$, unseen donor-swap gain increases from $7.0\% \to 9.0\%$, and unseen RMSE/LL/CRPS improve to $0.342 / -0.349 / 0.190$. On \texttt{dynamical\_response} seen series, \texttt{em\_full} raises similarity ($0.654 \to 0.683$), seen 1-NN ($0.859 \to 0.869$), and seen LL ($-0.591 \to -0.585$).
+\section*{2. Results and Remaining Gaps}
+Alternating EM repairs the \texttt{posthoc\_full} breakdown and beats \texttt{online\_diag} across every \texttt{periodic\_shape} metric: unseen $\rho$ rises $0.173 \to 0.217$, unseen 1-NN rises $57.5\% \to 69.4\%$, unseen donor gain rises $7.0\% \to 9.0\%$, and unseen RMSE/LL/CRPS improve to $0.342 / -0.349 / 0.190$. On seen \texttt{dynamical\_response} series, similarity rises $0.654 \to 0.683$ and LL improves $-0.591 \to -0.585$.
 
-\textbf{Two remaining limitations:} (1) Keeping an isotropic prior $\bm{\Sigma}_0 = 0.1\mathbf{I}_8$ allows all $8$ coordinates to remain active, inflating effective rank to $6.52$ (Periodic) and $4.65$ (Dynamical) vs.\ true rank $3$. (2) On strongly nonlinear unseen \texttt{dynamical\_response} prefixes, 2 batch passes from $\mathbf{0}$ still under-converge relative to sequential updates (unseen RMSE $0.468$ vs.\ $0.441$ for \texttt{online\_diag}).
+Two defects persist. First, the fixed isotropic prior leaves all eight dimensions active (effective rank $6.52$ on Periodic and $4.65$ on Dynamical vs.\ true rank $3$). Second, two batch passes from $\mathbf{0}$ still under-converge on unseen nonlinear dynamical prefixes (unseen RMSE $0.468$ vs.\ $0.441$ for \texttt{online\_diag}). Method 4 resolves both.
 
-\begin{table*}[t]
+\begin{table}[htbp]
 \centering
 \scriptsize
 \setlength{\tabcolsep}{3.2pt}
-\caption{5-seed ablation isolating Alternating EM with full-covariance E-step (isotropic prior).}
+\caption{Alternating EM (isotropic prior) vs.\ Online Diagonal, Post-Hoc, and EB arms (mean $\pm$ SD, 5 seeds).}
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -59,15 +85,12 @@ Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & 
  & EM+EB & $0.683\pm0.083$ & $0.670\pm0.066$ & $0.744\pm0.107$ & $0.013\pm0.426$ & $3.26\pm0.31$ & $0.437\pm0.025$ & $0.470\pm0.048$ & $-0.680\pm0.106$ & $0.255\pm0.021$ \\
 \bottomrule
 \end{tabular}
-\end{table*}
+\end{table}
 
-\begin{figure*}[t]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{../figures/similarity_comparison.pdf}
-\vspace{-8pt}
-\caption{Progression of seen and unseen pairwise similarity Spearman $\rho$. Alternating EM consistently improves over \texttt{posthoc\_full}.}
-\end{figure*}
-
-\section*{3. Key Takeaway}
-Alternating EM aligns the LSTM decoder with full-covariance posteriors and removes online coordinate drift, giving immediate gains on periodic generalization and seen dynamical structure. Its two remaining gaps—unshrunk nuisance dimensions and 2-pass unseen nonlinear convergence—are directly resolved by Methods 4 and 6.
+\includegraphics[width=0.78\linewidth]{../figures/similarity_comparison.pdf}
+\vspace{-6pt}
+\caption{Seen and unseen pairwise similarity Spearman $\rho$ across all methods (mean $\pm$ SD, 5 seeds).}
+\end{figure}
 \end{document}

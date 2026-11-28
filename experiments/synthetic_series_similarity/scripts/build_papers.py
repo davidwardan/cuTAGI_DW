@@ -1,4 +1,4 @@
-"""Programmatically generate and compile max 2-page LaTeX papers from saved 5-seed results."""
+"""Generate and compile single-column, max 2-page LaTeX papers with TikZ diagrams in Strunk concise style."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,6 @@ import sys
 SCRIPT_DIR = Path(__file__).resolve().parent
 EXP_ROOT = SCRIPT_DIR.parent
 RES_DIR = EXP_ROOT / "results"
-FIG_DIR = EXP_ROOT / "figures"
 PAPER_DIR = EXP_ROOT / "papers"
 PAPER_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -31,22 +30,36 @@ ARM_SHORT = {
     "cycle_pca_ref": "Cycle PCA",
 }
 
-PREAMBLE = r"""\documentclass[9pt,twocolumn]{extarticle}
-\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
-\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+PREAMBLE = r"""\documentclass[9pt]{extarticle}
+\usepackage[margin=0.58in,top=0.48in,bottom=0.48in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor,tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
 \usepackage[hidelinks]{hyperref}
-\setlength{\columnsep}{0.20in}
-\setlength{\parskip}{2pt}
+\setlength{\parskip}{3pt}
 \setlength{\parindent}{0pt}
-\renewcommand{\arraystretch}{1.06}
+\renewcommand{\arraystretch}{1.05}
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{-5pt}{2pt}{\normalsize\bfseries}}
+\makeatother
+\tikzset{
+  box/.style={draw=black!75, rounded corners=2pt, fill=blue!5, inner sep=3.5pt,
+              font=\scriptsize, align=center, minimum height=18pt},
+  prior/.style={draw=teal!80!black, rounded corners=2pt, fill=teal!7, inner sep=3.5pt,
+                font=\scriptsize, align=center, minimum height=18pt},
+  warn/.style={draw=red!75!black, rounded corners=2pt, fill=red!6, inner sep=3.5pt,
+               font=\scriptsize, align=center, minimum height=18pt},
+  outbox/.style={draw=orange!80!black, rounded corners=2pt, fill=orange!8, inner sep=3.5pt,
+                 font=\scriptsize, align=center, minimum height=18pt},
+  arr/.style={-{Latex[length=4.5pt]}, semithick, draw=black!80},
+  darr/.style={-{Latex[length=4.5pt]}, semithick, dashed, draw=black!65},
+  lbl/.style={font=\tiny, fill=white, inner sep=1pt}
+}
 \newcommand{\titleblock}[2]{%
-  \twocolumn[%
-    \begin{center}
-      {\large\bfseries #1\par}\vspace{2pt}
-      {\small\color{black!70} #2\par}
-    \end{center}
-    \vspace{2pt}\hrule\vspace{5pt}
-  ]%
+  \begin{center}
+    {\large\bfseries #1\par}\vspace{2pt}
+    {\small\color{black!70} #2\par}
+  \end{center}
+  \vspace{1pt}\hrule\vspace{5pt}
 }
 \begin{document}
 """
@@ -61,16 +74,7 @@ def fmt(regime: str, arm: str, key: str, digits: int = 3, bold: bool = False) ->
     return rf"\textbf{{{cell}}}" if bold else cell
 
 
-def fmt_plain(regime: str, arm: str, key: str, digits: int = 3) -> str:
-    st = SUMMARY.get(f"{regime}__{arm}", {})
-    if key not in st:
-        return "---"
-    m, s, _ = st[key]
-    return f"{m:.{digits}f} $\\pm$ {s:.{digits}f}"
-
-
-def method_results_table(arms: list[str], highlight: list[str], caption: str) -> str:
-    """Compact two-regime table fitting cleanly inside one or two columns."""
+def results_table(arms: list[str], highlight: list[str], caption: str) -> str:
     rows = []
     for reg, reg_lbl in (("periodic_shape", "Periodic"), ("dynamical_response", "Dynamical")):
         for idx, arm in enumerate(arms):
@@ -91,8 +95,7 @@ def method_results_table(arms: list[str], highlight: list[str], caption: str) ->
             )
         if reg == "periodic_shape":
             rows.append(r"\midrule")
-    body = "\n".join(rows)
-    return rf"""\begin{{table*}}[t]
+    return rf"""\begin{{table}}[htbp]
 \centering
 \scriptsize
 \setlength{{\tabcolsep}}{{3.2pt}}
@@ -101,10 +104,10 @@ def method_results_table(arms: list[str], highlight: list[str], caption: str) ->
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
 \midrule
-{body}
+{chr(10).join(rows)}
 \bottomrule
 \end{{tabular}}
-\end{{table*}}
+\end{{table}}
 """
 
 
@@ -133,11 +136,11 @@ def build_00_overview() -> str:
             )
         if reg == "periodic_shape":
             rows.append(r"\midrule")
-    table_all = rf"""\begin{{table*}}[t]
+    table_all = rf"""\begin{{table}}[htbp]
 \centering
-\fontsize{{6.8pt}}{{7.8pt}}\selectfont
-\setlength{{\tabcolsep}}{{2.6pt}}
-\caption{{All 13 arms across 5 seeds (mean $\pm$ SD, standardized 1-step scale). U-1NN: unseen 1-NN cluster accuracy; U-$R^2$: unseen linear subspace alignment; Rank: effective rank (true $=3$); U-RMSE/LL/CRPS: unseen test forecast metrics.}}
+\fontsize{{6.9pt}}{{7.9pt}}\selectfont
+\setlength{{\tabcolsep}}{{2.9pt}}
+\caption{{Five-seed results across all 13 arms (mean $\pm$ SD, standardized 1-step scale). U-1NN: unseen 1-NN cluster accuracy; U-$R^2$: unseen linear subspace alignment; Rank: effective rank (true $=3$); U-RMSE/LL/CRPS: unseen test forecast metrics.}}
 \begin{{tabular}}{{llcccccccc}}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & U-RMSE & U-LL & U-CRPS \\
@@ -145,381 +148,410 @@ Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & U-RMSE 
 {chr(10).join(rows)}
 \bottomrule
 \end{{tabular}}
-\end{{table*}}
+\end{{table}}
 """
-    return PREAMBLE + r"""\titleblock{Learning Per-Series Similarity Embeddings in cuTAGI LSTMs: Synthetic Benchmark Setup and Full 5-Seed Overview}{Two-regime CUDA evaluation (96 series, 4 clusters, 5 seeds, commits \texttt{2a1e9e4} \& \texttt{2d062e0})}
+    return PREAMBLE + r"""\titleblock{Per-Series Similarity Embeddings in cuTAGI LSTMs: Benchmark Setup and 5-Seed Overview}{Two-regime CUDA suite (96 series, 4 clusters, 5 seeds, commits \texttt{2a1e9e4} and \texttt{2d062e0})}
 
-\section*{1. Experimental Setup and Latent Clusters}
-We evaluate whether direct Bayesian per-series embeddings $\bm{E}_i \in \mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$) inside a global 24-unit CUDA cuTAGI sequential LSTM recover ground-truth series similarity while improving calibrated probabilistic forecasts. Each synthetic panel contains $\mathtt{N}=96$ series ($\mathtt{N}_{\text{seen}}=64$ seen, $\mathtt{N}_{\text{unseen}}=32$ held-out unseen), evenly split across $\mathtt{K}_{\text{true}}=4$ latent clusters centered on the vertices of a regular 3D tetrahedron of radius $1.2$:
+\section*{1. Synthetic Benchmark and Latent Clusters}
+We test whether Bayesian per-series embeddings $\bm{E}_i \in \mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$) inside a 24-unit CUDA cuTAGI sequential LSTM recover true pairwise similarity while improving calibrated probabilistic forecasts. Each panel holds $\mathtt{N}=96$ series ($\mathtt{N}_{\text{seen}}=64$ seen, $\mathtt{N}_{\text{unseen}}=32$ unseen) drawn evenly from $\mathtt{K}_{\text{true}}=4$ latent clusters centered on a regular 3D tetrahedron of radius $1.2$:
 $$\check{\bm{z}}_i : \bm{Z}_i|c_i \sim \mathcal{N}(\bm{m}^{\text{true}}_{c_i},\, 0.35^2\mathbf{I}_3), \qquad c_i \in \{1,2,3,4\}.$$
-Overparameterizing $\mathtt{E}=8 > 3$ tests whether each method collapses the $5$ nuisance dimensions. Every series has length $\mathtt{T}=192$ (lookback $\mathtt{W}=16$, multi-step horizon $\mathtt{H}=6$), partitioned chronologically into \texttt{fit} $[0,108)$, \texttt{cal} $[108,132)$, \texttt{val} $[132,162)$, and \texttt{test} $[162,192)$. Unseen series are inferred strictly from \texttt{prefix} $[0,132)$ using the frozen LSTM and frozen prior. Per-series standardization uses only \texttt{fit} (seen) or \texttt{prefix} (unseen), preventing level/scale leakage.
+Setting $\mathtt{E}=8 > 3$ tests whether each method prunes the five nuisance dimensions. Each series spans $\mathtt{T}=192$ steps (lookback $\mathtt{W}=16$, multi-step horizon $\mathtt{H}=6$), split chronologically with zero leakage:
 
-\begin{figure}[h]
+\begin{center}
+\begin{tikzpicture}[node distance=4pt]
+  \node[box, fill=blue!12, minimum width=2.9cm] (fit) {\textbf{fit} $[0,108)$\\LSTM \& seen IDs};
+  \node[box, fill=teal!12, right=of fit, minimum width=1.8cm] (cal) {\textbf{cal} $[108,132)$\\noise $\hat{\sigma}^2_{\text{ale}}$};
+  \node[box, fill=orange!14, right=of cal, minimum width=2.0cm] (val) {\textbf{val} $[132,162)$\\selection};
+  \node[box, fill=red!12, right=of val, minimum width=2.0cm] (tst) {\textbf{test} $[162,192)$\\final score};
+  \node[prior, below=7pt of fit.south west, anchor=north west, minimum width=4.85cm] (pre) {\textbf{unseen prefix} $[0,132)$\\infer $\bm{E}_i$ (frozen LSTM \& prior)};
+  \node[box, fill=red!12, below=7pt of tst.south west, anchor=north west, minimum width=2.0cm] (utst) {\textbf{unseen test}\\$[162,192)$};
+  \draw[arr] (pre) -- node[lbl, above] {frozen $\bm{E}_i$} (utst);
+\end{tikzpicture}
+\end{center}
+
+Per-series standardization uses only \texttt{fit} (seen) or \texttt{prefix} (unseen), blocking level and scale leakage.
+
+\textbf{Regime 1: Periodic shape (\texttt{periodic\_shape}).} With period $\mathtt{P}=24$ and $\phi_t \equiv 2\pi t/\mathtt{P}$, each series follows a recurring harmonic curve plus AR(1) residuals:
+$$s_i(t) = \check{z}_{i,1}\sin\phi_t + \check{z}_{i,2}\cos\phi_t + 0.65\check{z}_{i,3}\sin(2\phi_t+0.7\check{z}_{i,1}) + 0.40\tanh\!\big(\check{z}_{i,2}\cos 2\phi_t - \check{z}_{i,3}\sin 3\phi_t\big),$$
+$$x_{i,t} = s_i(t)+\eta_{i,t}, \qquad \eta_{i,t}=0.55\eta_{i,t-1}+\varepsilon_{i,t}, \qquad \varepsilon_{i,t}\sim\mathcal{N}(0,\,0.25^2).$$
+The LSTM reads $[x_{i,\tau}, \sin\phi_\tau, \cos\phi_\tau, \bm{e}_i]$.
+
+\textbf{Regime 2: Dynamical response (\texttt{dynamical\_response}).} Each series $i$ receives an independent causal AR(1) forcing $u_{i,t}=0.85u_{i,t-1}+\nu_{i,t}$ driving a damped nonlinear oscillator with decay $r_i = 0.72+0.16\sigma(\check{z}_{i,1})$, frequency $\omega_i=0.45+0.35\sigma(\check{z}_{i,2})$, and gains $(\beta_i,\gamma_i)=(0.75\check{z}_{i,3},0.45\check{z}_{i,1})$:
+$$\bm{s}_{i,t} = r_i\mathbf{R}(\omega_i)\bm{s}_{i,t-1} + \begin{bmatrix}\beta_i u_{i,t-1}+\gamma_i\tanh(u_{i,t-1})\\ 0.35\check{z}_{i,2}u_{i,t-1}\end{bmatrix} + \bm{\zeta}_{i,t}, \qquad x_{i,t}=a_{i,t}+\varepsilon_{i,t}, \quad \sigma_\zeta=0.10, \quad \sigma_\varepsilon=0.20.$$
+The LSTM reads $[x_{i,\tau}, u_{i,\tau}, \Delta u_{i,\tau}, \bm{e}_i]$. Independent forcing leaves raw trajectories unaligned, so static calendar averages fail while dynamical models separate all four clusters.
+
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{../figures/data_setup_periodic.pdf}
-\vspace{-10pt}
-\caption{\textbf{Periodic shape regime (seed 11).} Left: 2D PCA of the 4 tetrahedral clusters ($\bullet$ seen, $\triangle$ unseen). Right: standardized 24-step curves $s_i(t)$ (bold cluster means, faint members).}
+\includegraphics[width=0.49\linewidth]{../figures/data_setup_periodic.pdf}\hfill
+\includegraphics[width=0.49\linewidth]{../figures/data_setup_dynamical.pdf}
+\vspace{-6pt}
+\caption{Data clusters (seed 11). Left pair (\texttt{periodic\_shape}): 2D PCA of true $\check{\bm{z}}$ ($\bullet$ seen, $\triangle$ unseen) and standardized 24-step curves per cluster. Right pair (\texttt{dynamical\_response}): unaligned trajectories $x_{i,t}$ and cluster unit-shock impulse responses $a_{i,t}$ (mean $\pm 1$ SD).}
 \end{figure}
 
-\textbf{Regime 1: Periodic seasonal shape (\texttt{periodic\_shape}).} With period $\mathtt{P}=24$ and $\phi_t \equiv 2\pi t/\mathtt{P}$,
-\begin{align*}
-s_i(t) &= \check{z}_{i,1}\sin\phi_t + \check{z}_{i,2}\cos\phi_t + 0.65\check{z}_{i,3}\sin(2\phi_t+0.7\check{z}_{i,1}) \\
-&\quad + 0.40\tanh\!\big(\check{z}_{i,2}\cos 2\phi_t - \check{z}_{i,3}\sin 3\phi_t\big),
-\end{align*}
-observed with correlated AR(1) residuals $x_{i,t} = s_i(t)+\eta_{i,t}$, $\eta_{i,t}=0.55\eta_{i,t-1}+\varepsilon_{i,t}$, $\varepsilon_{i,t}\sim\mathcal{N}(0,0.25^2)$. Inputs are $[x_{i,\tau},\sin\phi_\tau,\cos\phi_\tau,\bm{e}_i]$.
-
-\textbf{Regime 2: Dynamical exogenous-response (\texttt{dynamical\_response}).} Each series $i$ receives an \emph{independent} causal AR(1) forcing $u_{i,t}=0.85u_{i,t-1}+\nu_{i,t}$ driving a damped nonlinear oscillator with decay $r_i = 0.72+0.16\sigma(\check{z}_{i,1})$, frequency $\omega_i=0.45+0.35\sigma(\check{z}_{i,2})$, and forcing gains $(\beta_i,\gamma_i)=(0.75\check{z}_{i,3},0.45\check{z}_{i,1})$:
-$$\bm{s}_{i,t} = r_i\mathbf{R}(\omega_i)\bm{s}_{i,t-1} + \begin{bmatrix}\beta_i u_{i,t-1}+\gamma_i\tanh(u_{i,t-1})\\ 0.35\check{z}_{i,2}u_{i,t-1}\end{bmatrix} + \bm{\zeta}_{i,t},$$
-with $x_{i,t}=a_{i,t}+\varepsilon_{i,t}$, $\sigma_\zeta=0.10$, $\sigma_\varepsilon=0.20$. Inputs are $[x_{i,\tau},u_{i,\tau},\Delta u_{i,\tau},\bm{e}_i]$. Because forcing is independent across series, raw trajectories are unaligned and static profile PCA yields near-zero similarity; only dynamical models recover cluster identity.
-
-\begin{figure}[h]
-\centering
-\includegraphics[width=\linewidth]{../figures/data_setup_dynamical.pdf}
-\vspace{-10pt}
-\caption{\textbf{Dynamical response regime (seed 11).} Left: unaligned raw series $x_{i,t}$. Right: unit-shock impulse responses $a_{i,t}$ per cluster (mean $\pm 1$ SD), exposing distinct decay, frequency, and sign.}
-\end{figure}
-
+\section*{2. Main Results}
 """ + table_all + r"""
-\section*{2. Summary of Findings}
-\begin{itemize}
-\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
-\item \textbf{EKF+Laplace + EB (\texttt{em\_eb\_seq})} achieves the best unseen probabilistic forecasts on \emph{both} regimes (Periodic RMSE $0.341$, LL $-0.346$; Dynamical RMSE $0.433$, LL $-0.583$, CRPS $0.234$) while raising Dynamical unseen $R^2$ from $0.387$ (\texttt{online\_diag}) to $0.526$ and collapsing rank to $3.26$.
-\item \textbf{Two-Stage Multi-Step (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage})} maximizes neural similarity recovery (Periodic unseen $\rho$: $0.173\!\to\!0.290$, U-1NN: $57.5\%\!\to\!79.4\%$, U-$R^2$: $0.157\!\to\!0.299$; Dynamical unseen $\rho$: $0.697$, U-1NN: $86.3\%$, rank $3.01$) while matching or beating \texttt{online\_diag} on 1-step forecasts.
-\item \textbf{Variance consistency:} All 130 clean runs verified $\sigma^2_{\text{total}}=\sigma^2_{\text{epi}}+\sigma^2_{\text{ale}}$ to $<10^{-5}$ with calibrated empirical 68\%/95\% coverage.
-\end{itemize}
-
-\begin{figure}[h]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{../figures/forecast_calibration.pdf}
-\vspace{-10pt}
-\caption{Unseen test RMSE vs.\ Gaussian log-likelihood (mean $\pm$ SD, 5 seeds). Top-left is optimal; \texttt{em\_eb\_seq} and \texttt{2-Stage} dominate both regimes.}
+\includegraphics[width=0.72\linewidth]{../figures/forecast_calibration.pdf}
+\vspace{-6pt}
+\caption{Unseen test RMSE vs.\ Gaussian log-likelihood (mean $\pm$ SD, 5 seeds). Top-left is best; \texttt{em\_eb\_seq} and \texttt{2-Stage} dominate both regimes.}
 \end{figure}
+
+\textbf{Summary.} Sequential EKF+Laplace with an Empirical-Bayes prior (\texttt{em\_eb\_seq}) achieves the lowest unseen RMSE and highest unseen log-likelihood on both regimes (Periodic $0.341/-0.346$; Dynamical $0.433/-0.583$), raises Dynamical unseen $R^2$ from $0.387$ to $0.526$, and compresses effective rank to $3.26$. Two-stage multi-step models (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage}) maximize neural similarity (Periodic unseen $\rho=0.290$, U-1NN $79.4\%$, U-$R^2=0.299$; Dynamical unseen $\rho=0.697$, U-1NN $86.3\%$, rank $3.01$) while matching or beating \texttt{online\_diag} on 1-step forecasts. Every run satisfies $\sigma^2_{\text{total}}=\sigma^2_{\text{epi}}+\sigma^2_{\text{ale}}$ within $10^{-5}$.
 \end{document}
 """
 
 
 def build_01_online_diag() -> str:
-    tbl = method_results_table(
+    tbl = results_table(
         ["no_id", "online_diag", "em_eb_seq", "em_eb_ms_2stage"],
         ["online_diag"],
-        "5-seed comparison of Online Diagonal TAGI against No-ID control and upgraded EM arms.",
+        "Online Diagonal TAGI vs.\ No-ID control and upgraded EM arms (mean $\pm$ SD, 5 seeds).",
     )
-    return PREAMBLE + r"""\titleblock{Method 1: Online Diagonal TAGI Input Embeddings (\texttt{online\_diag})}{Tied multi-step sensitivity linearization and natural-parameter message fusion}
+    return PREAMBLE + r"""\titleblock{Method 1: Online Diagonal TAGI Embeddings (\texttt{online\_diag})}{Tied multi-step input sensitivity and natural-parameter message fusion}
 
-\section*{1. Mathematical Formulation}
-Each time series $i \in \{1,\dots,\mathtt{N}\}$ is assigned a diagonal Gaussian embedding $\bm{E}_i \sim \mathcal{N}(\bm{\mu}_{\bm{E}_i}, \operatorname{diag}(\bm{v}_{\bm{E}_i}))$ in $\mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$), initialized from a shared zero-mean isotropic prior $\bm{\mu}_{\bm{E}_i}^{(0)} = \mathbf{0}$ and $\bm{v}_{\bm{E}_i}^{(0)} = \sigma_0^2\mathbf{1}_{\mathtt{E}}$ ($\sigma_0^2 = 0.1$).
+\section*{1. Model and Update Equations}
+Each series $i$ holds a diagonal Gaussian embedding $\bm{E}_i \sim \mathcal{N}(\bm{\mu}_{\bm{E}_i}, \operatorname{diag}(\bm{v}_{\bm{E}_i}))$ in $\mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$), initialized at $(\mathbf{0}, 0.1\mathbf{I}_{\mathtt{E}})$. The LSTM appends the same vector $\bm{E}_i$ to every step $\tau \in \{1,\dots,\mathtt{W}\}$ of a causal window.
 
-\textbf{Tied input sensitivity forward pass.} For a causal window ending at $t$ with lookback $\mathtt{W}=16$, the same vector $\bm{E}_i$ is concatenated at every step $\tau \in \{1,\dots,\mathtt{W}\}$. Treating the $\mathtt{W}$ copies as independent would drop cross-step covariance terms. Instead, cuTAGI evaluates the network conditioned on $\bm{\mu}_{\bm{E}_i}$ (zero input variance on embedding slots) to obtain mean $\hat{y}_{i,t}$ and weight-induced variance $v^{\text{net}}_{i,t}$, then computes the exact tied Jacobian via \texttt{Sequential.input\_sensitivity(0)}:
-$$\bm{g}_{i,t} \equiv \sum_{\tau=1}^{\mathtt{W}} \frac{\partial f(\bm{x}_{i,t},\bm{e}_i)}{\partial \bm{e}_{i,\tau}}\Bigg|_{\bm{e}_i=\bm{\mu}_{\bm{E}_i}} \in \mathbb{R}^{\mathtt{E}}.$$
-The cross-covariance between $\bm{E}_i$ and the scalar output preactivation is $\bm{c}_{i,t} = \bm{v}_{\bm{E}_i} \odot \bm{g}_{i,t}$, adding $\bm{g}_{i,t}^{\intercal}\bm{c}_{i,t}$ to the predictive variance via \texttt{add\_output\_variance}:
-$$v^{\text{pred}}_{i,t} = v^{\text{net}}_{i,t} + \sum_{d=1}^{\mathtt{E}} g_{i,t,d}^2 v_{\bm{E}_i,d}.$$
+\begin{center}
+\begin{tikzpicture}[node distance=14pt]
+  \node[prior] (tab) {Diagonal Table\\$(\bm{\mu}_{\bm{E}_i}, \bm{v}_{\bm{E}_i})$};
+  \node[box, right=of tab] (rep) {Repeat $\bm{E}_i$\\over $\mathtt{W}$ steps};
+  \node[box, right=of rep] (lstm) {cuTAGI LSTM\\weights $\bm{\Theta}$};
+  \node[box, right=of lstm] (sens) {Sum Jacobians\\$\bm{g}_{i,t}=\sum_\tau \partial f/\partial \bm{e}_\tau$};
+  \node[outbox, right=of sens] (upd) {\texttt{OutputUpdater}\\$(\delta\mu_y,\delta v_y)$};
+  \node[warn, below=14pt of sens] (fuse) {Natural-param fusion\\$\sum_t(\Delta\tau_{i,t}, \Delta\eta_{i,t})$};
+  \draw[arr] (tab) -- (rep);
+  \draw[arr] (rep) -- (lstm);
+  \draw[arr] (lstm) -- (sens);
+  \draw[arr] (sens) -- (upd);
+  \draw[arr] (upd) |- (fuse);
+  \draw[arr] (fuse) -| node[lbl, pos=0.25, below] {update IDs online} (tab);
+  \draw[darr] (upd.south) -- ++(0,-4pt) -| node[lbl, pos=0.25, above] {co-update $\bm{\Theta}$ (coordinate drift)} (lstm.south);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Diagonal Kalman projection and natural-parameter fusion.} Given observation $y_{i,t}$ and observation noise $\sigma^2_{\text{obs}}$, cuTAGI's \texttt{OutputUpdater} returns output innovation messages $(\delta\mu_{y}, \delta v_{y})$ where $\delta\mu_y = (y_{i,t}-\hat{y}_{i,t})/(v^{\text{pred}}_{i,t}+\sigma^2_{\text{obs}})$ and $\delta v_y = -1/(v^{\text{pred}}_{i,t}+\sigma^2_{\text{obs}})$. Projecting back to $\bm{E}_i$ gives per-observation moment changes:
-$$\Delta\mu_{i,t,d} = c_{i,t,d}\,\delta\mu_y, \qquad \Delta v_{i,t,d} = c_{i,t,d}^2\,\delta v_y.$$
-When series $i$ appears multiple times in a minibatch, \texttt{EmbeddingLayer.update} converts each observation's posterior variance $v^{+}_{i,t,d} = \max(v_{\bm{E}_i,d} + \Delta v_{i,t,d}, 10^{-6})$ into an exact diagonal Gaussian likelihood message in natural parameters:
-$$\Delta\tau_{i,t,d} = \frac{v_{\bm{E}_i,d} - v^{+}_{i,t,d}}{v_{\bm{E}_i,d}\,v^{+}_{i,t,d}}, \qquad \Delta\eta_{i,t,d} = \frac{\Delta\mu_{i,t,d}}{v^{+}_{i,t,d}} + \mu_{\bm{E}_i,d}\,\Delta\tau_{i,t,d}.$$
-Summing $(\Delta\tau, \Delta\eta)$ over all occurrences of ID $i$ in the batch yields the fused posterior precision $\tau^{+}_{i,d} = v_{\bm{E}_i,d}^{-1} + \sum_t \Delta\tau_{i,t,d}$ and updated mean $\mu^{+}_{i,d} = \mu_{\bm{E}_i,d} + (\tau^{+}_{i,d})^{-1}(\sum_t \Delta\eta_{i,t,d} - \mu_{\bm{E}_i,d}\sum_t \Delta\tau_{i,t,d})$.
+\textbf{Tied sensitivity forward pass.} Treating the $\mathtt{W}$ copies of $\bm{E}_i$ as independent omits cross-step covariance. Instead, cuTAGI runs a conditional pass at $(\bm{\mu}_{\bm{E}_i}, \mathbf{0})$ to obtain mean $\hat{y}_{i,t}$ and weight variance $v^{\text{net}}_{i,t}$, then sums input sensitivities across the window via \texttt{input\_sensitivity(0)}:
+$$\bm{g}_{i,t} \equiv \sum_{\tau=1}^{\mathtt{W}} \frac{\partial f(\bm{x}_{i,t},\bm{e}_i)}{\partial \bm{e}_{i,\tau}}\Bigg|_{\bm{e}_i=\bm{\mu}_{\bm{E}_i}}, \qquad \bm{c}_{i,t} = \bm{v}_{\bm{E}_i}\odot\bm{g}_{i,t}, \qquad v^{\text{pred}}_{i,t} = v^{\text{net}}_{i,t} + \bm{g}_{i,t}^{\intercal}\bm{c}_{i,t}.$$
 
-\textbf{Training, calibration, and unseen inference.} LSTM weights $\bm{\Theta}$ and seen embeddings co-adapt jointly over 5 epochs ($\sigma^2_{\text{obs}}=0.25$); validation RMSE selects the checkpoint, and aleatoric noise $\hat{\sigma}^2_{\text{ale}}$ is calibrated by marginal Gaussian NLL on \texttt{cal}. For unseen series, $\bm{\Theta}$ is frozen and a fresh table $(\mathbf{0}, 0.1\mathbf{I})$ is updated chronologically across all \texttt{prefix} origins.
+\textbf{Natural-parameter likelihood fusion.} Given observation $y_{i,t}$ and training noise $\sigma^2_{\text{obs}}=0.25$, \texttt{OutputUpdater} computes $\delta\mu_y = (y_{i,t}-\hat{y}_{i,t})/(v^{\text{pred}}_{i,t}+\sigma^2_{\text{obs}})$ and $\delta v_y = -1/(v^{\text{pred}}_{i,t}+\sigma^2_{\text{obs}})$. Projecting to $\bm{E}_i$ gives $\Delta\mu_{i,t,d} = c_{i,t,d}\,\delta\mu_y$ and $\Delta v_{i,t,d} = c_{i,t,d}^2\,\delta v_y$. With $v^{+}_{i,t,d}=\max(v_{\bm{E}_i,d}+\Delta v_{i,t,d}, 10^{-6})$, \texttt{EmbeddingLayer} converts each observation into an additive natural-parameter message:
+$$\Delta\tau_{i,t,d} = \frac{v_{\bm{E}_i,d}-v^{+}_{i,t,d}}{v_{\bm{E}_i,d}\,v^{+}_{i,t,d}}, \qquad \Delta\eta_{i,t,d} = \frac{\Delta\mu_{i,t,d}}{v^{+}_{i,t,d}} + \mu_{\bm{E}_i,d}\,\Delta\tau_{i,t,d}.$$
+Summing $(\Delta\tau, \Delta\eta)$ over all occurrences of ID $i$ in the minibatch produces the fused posterior:
+$$\tau^{+}_{i,d} = v_{\bm{E}_i,d}^{-1} + \sum_t \Delta\tau_{i,t,d}, \qquad \mu^{+}_{i,d} = \mu_{\bm{E}_i,d} + (\tau^{+}_{i,d})^{-1}\!\left(\sum_t \Delta\eta_{i,t,d} - \mu_{\bm{E}_i,d}\sum_t \Delta\tau_{i,t,d}\right).$$
 
-\section*{2. Strengths, Limitations, and Results}
-\textbf{Strengths:} Sequential per-observation updates re-linearize the LSTM $\sim 110$ times along an unseen prefix, allowing \texttt{online\_diag} to track nonlinear dynamics smoothly on \texttt{dynamical\_response} (unseen RMSE $0.441$ vs.\ $0.519$ for \texttt{no\_id}).
+\textbf{Training and inference.} LSTM weights and seen embeddings update together for 5 epochs on \texttt{fit}; \texttt{val} RMSE selects the checkpoint, and \texttt{cal} marginal NLL calibrates $\hat{\sigma}^2_{\text{ale}}$. For unseen series, the frozen LSTM updates a fresh prior table chronologically over \texttt{prefix}.
 
-\textbf{Limitations:} (1) \emph{Coordinate-system drift:} co-adapting $\bm{\Theta}$ and $\bm{E}_i$ causes early and late batches to see different Jacobians $\bm{g}_{i,t}$, hurting similarity alignment (Periodic unseen $\rho=0.173$, $R^2=0.157$). (2) \emph{Diagonal covariance \& unshrunk prior:} ignoring cross-coordinate couplings in $\mathbf{G}_i^{\intercal}\mathbf{R}_i^{-1}\mathbf{G}_i$ and keeping isotropic prior variance leaves redundant dimensions active (Periodic rank $5.66$ vs.\ true $3$). (3) \emph{Multi-epoch double counting:} reusing observations across 5 epochs shrinks diagonal variances over-aggressively on seen series.
+\section*{2. Results and Diagnosis}
+\texttt{online\_diag} beats \texttt{no\_id} on both regimes. On \texttt{dynamical\_response}, it cuts unseen RMSE by $15\%$ ($0.519 \to 0.441$) and recovers $\rho=0.652$ where static \texttt{cycle\_pca\_ref} scores $-0.015$. Stepping chronologically through $\sim 110$ unseen prefix windows re-linearizes the LSTM at every observation, keeping nonlinear tracking accurate.
+
+Three weaknesses cap its representation quality. First, updating weights and IDs together shifts the Jacobian $\bm{g}_{i,t}$ mid-epoch, pushing similar series into inconsistent directions (Periodic unseen $\rho=0.173$, U-$R^2=0.157$). Second, diagonal updates drop off-diagonal couplings in $\mathbf{G}_i^{\intercal}\mathbf{R}_i^{-1}\mathbf{G}_i$. Third, an isotropic prior leaves nuisance axes active (Periodic rank $5.66$ vs.\ true $3$).
 
 """ + tbl + r"""
-\begin{figure*}[t]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{../figures/similarity_comparison.pdf}
-\vspace{-8pt}
-\caption{Pairwise similarity Spearman $\rho$ across all ID methods (5-seed mean $\pm$ SD). \texttt{online\_diag} forms the neural baseline.}
-\end{figure*}
-
-\section*{3. Key Takeaway}
-\texttt{online\_diag} proves that tied cuTAGI embeddings substantially outperform \texttt{no\_id} on both regimes (cutting Dynamical unseen RMSE by $15\%$ and recovering $\rho=0.652$ where static \texttt{cycle\_pca\_ref} gets $-0.015$). However, coordinate drift and isotropic diagonal updates leave large headroom in both periodic similarity ($0.173 \to 0.302$) and dynamical subspace $R^2$ ($0.387 \to 0.586$).
+\includegraphics[width=0.78\linewidth]{../figures/similarity_comparison.pdf}
+\vspace{-6pt}
+\caption{Pairwise similarity Spearman $\rho$ across all ID methods (mean $\pm$ SD, 5 seeds).}
+\end{figure}
 \end{document}
 """
 
 
 def build_02_posthoc_full() -> str:
-    tbl = method_results_table(
+    tbl = results_table(
         ["online_diag", "posthoc_full", "em_full", "em_eb_seq"],
         ["posthoc_full"],
-        "5-seed comparison of Post-Hoc Full-Covariance Conditioning against Online Diagonal and EM baselines.",
+        "Post-Hoc Full-Covariance Conditioning vs.\ Online Diagonal and EM arms (mean $\pm$ SD, 5 seeds).",
     )
     return PREAMBLE + r"""\titleblock{Method 2: Post-Hoc Full-Covariance Conditioning (\texttt{posthoc\_full})}{Single-pass full-covariance Gaussian re-inference on a frozen online LSTM}
 
-\section*{1. Mathematical Formulation}
-Motivated by the structured HQ ablation (\texttt{hq\_structured\_id}), \texttt{posthoc\_full} keeps the trained LSTM weights $\bm{\Theta}^{*}$ from \texttt{online\_diag}, freezes them, and replaces the diagonal embeddings with an exact \emph{full-covariance} Gaussian posterior computed in a single linearized pass from a shared isotropic prior $\bm{E}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ with $\bm{\Sigma}_0 = \sigma_0^2\mathbf{I}_{\mathtt{E}}$ ($\sigma_0^2=0.1$).
+\section*{1. Model and Update Equations}
+Following the structured HQ study (\texttt{hq\_structured\_id}), \texttt{posthoc\_full} freezes the trained LSTM weights $\bm{\Theta}^{*}$ from \texttt{online\_diag} and replaces the diagonal ID table with an exact full-covariance Gaussian posterior conditioned once from a shared isotropic prior $\bm{E}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$, $\bm{\Sigma}_0 = 0.1\mathbf{I}_{\mathtt{E}}$.
 
-\textbf{Linearized observation model.} First, aleatoric noise variance $\hat{\sigma}^2_{\text{ale}}$ is calibrated on the disjoint \texttt{cal} block by minimizing marginal Gaussian NLL integrating out the initial embedding variances. Then, around a linearization point $\bm{m}_i$ (set to the trained \texttt{online\_diag} mean for seen series, and $\bm{m}_i = \mathbf{0}$ for unseen series), each window $(i,t)$ defines a linearized pseudo-observation:
-$$\tilde{y}_{i,t} \equiv y_{i,t} - \hat{y}_{i,t}(\bm{m}_i) + \bm{g}_{i,t}^{\intercal}\bm{m}_i \approx \bm{g}_{i,t}^{\intercal}\bm{E}_i + \epsilon_{i,t},$$
-with $\epsilon_{i,t} \sim \mathcal{N}(0, r_{i,t})$ and $r_{i,t} \equiv v^{\text{net}}_{i,t} + \hat{\sigma}^2_{\text{ale}}$.
+\begin{center}
+\begin{tikzpicture}[node distance=16pt]
+  \node[box] (froz) {Frozen \texttt{online\_diag}\\LSTM $\bm{\Theta}^{*}$};
+  \node[warn, right=16pt of froz] (lin) {Single-shot linearize\\at $\bm{m}_i$ ($\mathbf{0}$ if unseen)};
+  \node[box, right=30pt of lin] (stat) {Accumulate full\\$(\bm{\Lambda}_i, \bm{\eta}_i)$};
+  \node[prior, above=10pt of stat] (pri) {Isotropic prior\\$\mathcal{N}(\mathbf{0}, 0.1\mathbf{I}_{\mathtt{E}})$};
+  \node[outbox, right=18pt of stat] (post) {Closed-form posterior\\$\bm{\Sigma}_{\bm{E}_i}=(\bm{\Sigma}_0^{-1}+\bm{\Lambda}_i)^{-1}$\\$\bm{\mu}_{\bm{E}_i}=\bm{\Sigma}_{\bm{E}_i}\bm{\eta}_i$};
+  \draw[arr] (froz) -- (lin);
+  \draw[arr] (lin) -- node[lbl, above=2pt] {$\bm{g}_{i,t}, \tilde{y}_{i,t}$} (stat);
+  \draw[arr] (pri) -- (stat);
+  \draw[arr] (stat) -- (post);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Full-covariance sufficient statistics and posterior.} Accumulating all windows $t \in \mathcal{T}_i$ for series $i$ yields the exact $\mathtt{E}\times\mathtt{E}$ Fisher information matrix and linear potential:
+\textbf{Linearized sufficient statistics.} After calibrating $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, we linearize every window $(i,t)$ around $\bm{m}_i$ (the \texttt{online\_diag} mean for seen series; $\mathbf{0}$ for unseen series). Define the pseudo-observation and effective variance:
+$$\tilde{y}_{i,t} \equiv y_{i,t} - \hat{y}_{i,t}(\bm{m}_i) + \bm{g}_{i,t}^{\intercal}\bm{m}_i \approx \bm{g}_{i,t}^{\intercal}\bm{E}_i + \epsilon_{i,t}, \qquad r_{i,t} \equiv v^{\text{net}}_{i,t} + \hat{\sigma}^2_{\text{ale}}.$$
+Summing over all observed windows $t \in \mathcal{T}_i$ gives the $\mathtt{E}\times\mathtt{E}$ Fisher information matrix and linear potential:
 $$\bm{\Lambda}_i = \sum_{t\in\mathcal{T}_i} \frac{1}{r_{i,t}}\,\bm{g}_{i,t}\bm{g}_{i,t}^{\intercal}, \qquad \bm{\eta}_i = \sum_{t\in\mathcal{T}_i} \frac{\tilde{y}_{i,t}}{r_{i,t}}\,\bm{g}_{i,t}.$$
-Conditioning the isotropic prior on $(\bm{\Lambda}_i, \bm{\eta}_i)$ gives the exact full-covariance posterior in closed form:
-$$\bm{\Sigma}_{\bm{E}_i} = \big(\bm{\Sigma}_0^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{\bm{E}_i} = \bm{\Sigma}_{\bm{E}_i}\bm{\eta}_i.$$
-Unlike \texttt{online\_diag}, $\bm{\Sigma}_{\bm{E}_i}$ preserves all off-diagonal couplings between correlated coordinates, and every series is conditioned once against the same frozen LSTM.
 
-\textbf{Predictive uncertainty.} At test time, the nonlinear LSTM is re-evaluated at $\bm{\mu}_{\bm{E}_i}$, and total predictive variance decomposes cleanly into epistemic (network + full-covariance ID) and aleatoric terms:
+\textbf{Closed-form posterior and predictive uncertainty.} Conditioning the shared prior on $(\bm{\Lambda}_i, \bm{\eta}_i)$ yields:
+$$\bm{\Sigma}_{\bm{E}_i} = \big(\bm{\Sigma}_0^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{\bm{E}_i} = \bm{\Sigma}_{\bm{E}_i}\bm{\eta}_i.$$
+At test time, the nonlinear LSTM evaluates at $\bm{\mu}_{\bm{E}_i}$ with variance decomposition:
 $$\sigma^2_{\text{epi},i,t} = v^{\text{net}}_{i,t} + \bm{g}_{i,t}^{\intercal}\bm{\Sigma}_{\bm{E}_i}\bm{g}_{i,t}, \qquad \sigma^2_{\text{total},i,t} = \sigma^2_{\text{epi},i,t} + \hat{\sigma}^2_{\text{ale}}.$$
 
-\section*{2. Empirical Behaviour and Failure Diagnosis}
-On \texttt{periodic\_shape} seen series, \texttt{posthoc\_full} slightly lowers RMSE ($0.345 \to 0.342$) and raises LL ($-0.353 \to -0.345$) compared to \texttt{online\_diag}, mirroring earlier HQ findings.
+\section*{2. Results and Failure Diagnosis}
+On seen \texttt{periodic\_shape} series, \texttt{posthoc\_full} improves slightly over \texttt{online\_diag} (RMSE $0.345 \to 0.342$, LL $-0.353 \to -0.345$). On unseen \texttt{dynamical\_response} series, it fails sharply: RMSE rises from $0.441$ to $0.546$, LL drops from $-0.600$ to $-0.867$, 1-SD coverage falls to $62.5\%$, and subspace $R^2$ collapses to $-0.232$.
 
-However, on \texttt{dynamical\_response} \textbf{unseen series}, \texttt{posthoc\_full} degrades dramatically: unseen RMSE jumps from $0.441$ to $0.546$, LL drops from $-0.600$ to $-0.867$, 1-SD coverage drops to $62.5\%$ (under-dispersed), and subspace $R^2$ collapses to $-0.232$.
-
-\textbf{Root cause:} Two flaws compound in \texttt{posthoc\_full}:
-\begin{enumerate}
-\setlength{\itemsep}{1pt}\setlength{\leftmargin}{12pt}
-\item \emph{Single-shot linearization at $\mathbf{0}$:} Unseen series linearize all $\sim 110$ prefix windows simultaneously at $\bm{m}_i=\mathbf{0}$. When the LSTM mapping $\bm{e}_i \mapsto (r_i, \omega_i, \beta_i, \gamma_i)$ is strongly nonlinear, the local tangent at $\mathbf{0}$ points away from the true nonlinear mode, causing a single Gauss-Newton step to overshoot.
-\item \emph{Decoder mismatch:} The frozen LSTM weights were co-adapted to drifted \emph{diagonal} online embeddings, not to full-covariance posteriors centered at the shared prior.
-\end{enumerate}
+Two errors cause this failure. First, linearizing all $\sim 110$ unseen prefix windows once at $\mathbf{0}$ overshoots when the LSTM's dynamical response is nonlinear in $\bm{e}_i$. Second, the frozen LSTM weights co-adapted to drifted diagonal embeddings rather than prior-centered full-covariance posteriors. Both failures justify alternating EM (Method 3) and sequential EKF+Laplace prefix inference (Method 4).
 
 """ + tbl + r"""
-\begin{figure*}[t]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{../figures/forecast_calibration.pdf}
-\vspace{-8pt}
-\caption{Unseen RMSE vs.\ LL. Cyan triangles (\texttt{posthoc\_full}) sit far below \texttt{online\_diag} on \texttt{dynamical\_response}, confirming single-shot linearization failure.}
-\end{figure*}
-
-\section*{3. Key Takeaway}
-Full-covariance conditioning alone is insufficient if applied post-hoc in a single linearization pass on a frozen online network. Fixing both root causes motivates alternating EM (Method 3) and sequential EKF+Laplace prefix inference (Method 4).
+\includegraphics[width=0.76\linewidth]{../figures/forecast_calibration.pdf}
+\vspace{-6pt}
+\caption{Unseen RMSE vs.\ log-likelihood (5 seeds). Cyan triangles (\texttt{posthoc\_full}) drop well below \texttt{online\_diag} on \texttt{dynamical\_response}.}
+\end{figure}
 \end{document}
 """
 
 
 def build_03_em_full() -> str:
-    tbl = method_results_table(
+    tbl = results_table(
         ["online_diag", "posthoc_full", "em_full", "em_eb"],
         ["em_full"],
-        "5-seed ablation isolating Alternating EM with full-covariance E-step (isotropic prior).",
+        "Alternating EM (isotropic prior) vs.\ Online Diagonal, Post-Hoc, and EB arms (mean $\pm$ SD, 5 seeds).",
     )
     return PREAMBLE + r"""\titleblock{Method 3: Alternating EM with Full-Covariance E-Step (\texttt{em\_full})}{Eliminating coordinate-system drift via alternating Laplace E-steps and cuTAGI M-steps}
 
-\section*{1. Mathematical Formulation}
-\texttt{em\_full} resolves the decoder mismatch and coordinate-system drift of \texttt{online\_diag} and \texttt{posthoc\_full} by treating LSTM weights $\bm{\Theta}$ and series embeddings $\{\bm{E}_i\}_{i=1}^{\mathtt{N}_{\text{seen}}}$ within an alternating Expectation--Maximization (EM) loop under a fixed isotropic prior $\bm{E}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$, $\bm{\Sigma}_0 = 0.1\mathbf{I}_{\mathtt{E}}$.
+\section*{1. Model and Algorithm}
+\texttt{em\_full} couples LSTM weight learning and full-covariance embedding inference inside an alternating Expectation--Maximization loop under a fixed isotropic prior $\bm{E}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$, $\bm{\Sigma}_0 = 0.1\mathbf{I}_{\mathtt{E}}$. Every series shares the same frozen coordinate system during each E-step, and the LSTM adapts to those consistent posteriors during each M-step.
 
-\textbf{Symmetry-breaking warm-start (Round 0).} Starting from zero embeddings leaves LSTM input weights $\mathbf{W}^{e}$ with zero cross-covariance to the output ($\operatorname{cov}(W, W\cdot 0)=0$). We therefore run 1 warm-start epoch of online diagonal training to break symmetry in $\mathbf{W}^{e}$, calibrate $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, and immediately erase online drift by re-inferring all seen series from the shared isotropic prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ against the frozen Round-0 LSTM.
+\begin{center}
+\begin{tikzpicture}[node distance=18pt]
+  \node[box] (warm) {Round 0 warm-start\\1 online epoch + E-step};
+  \node[box, right=18pt of warm, fill=blue!9] (mstep) {\textbf{M-step} (IDs fixed)\\1 cuTAGI epoch on $\bm{\Theta}$};
+  \node[prior, right=56pt of mstep] (estep) {\textbf{E-step} ($\bm{\Theta}$ fixed)\\2-pass Gauss-Newton\\from $\mathcal{N}(\mathbf{0},0.1\mathbf{I}_{\mathtt{E}})$};
+  \node[outbox, right=18pt of estep] (val) {Select best\\round on \texttt{val}};
+  \draw[arr] (warm) -- (mstep);
+  \draw[arr] (mstep.15) to[bend left=18] node[lbl, above=2pt] {cal $\hat{\sigma}^2_{\text{ale}}$} (estep.165);
+  \draw[arr] (estep.195) to[bend left=18] node[lbl, below=2pt] {$r=1\dots 4$: $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$} (mstep.-15);
+  \draw[arr] (estep) -- (val);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Alternating EM rounds ($r = 1,\dots,4$).} Each round alternates two steps under the same total 5-epoch LSTM compute budget as \texttt{online\_diag}:
+\textbf{Warm-start (Round 0).} Zero embeddings give zero weight--output cross-covariance on embedding input weights $\mathbf{W}^{e}$. We therefore run one online diagonal epoch on \texttt{fit} to break symmetry, calibrate $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, and immediately erase online drift by re-inferring all seen series from $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ against the frozen Round-0 LSTM.
+
+\textbf{Alternating rounds ($r=1,\dots,4$).} Each round uses one M-step epoch (matching \texttt{online\_diag}'s 5-epoch total budget):
 \begin{enumerate}
-\setlength{\itemsep}{2pt}\setlength{\leftmargin}{12pt}
-\item \textbf{M-step (cuTAGI weight update, embeddings fixed):} Hold $(\bm{\mu}_{\bm{E}_i}^{(r-1)}, \operatorname{diag}(\bm{\Sigma}_{\bm{E}_i}^{(r-1)}))$ fixed and perform one cuTAGI training epoch over \texttt{fit} using \texttt{forecast\_with\_embeddings} with step-1 noise anchored at $0.25$. Because embedding coordinates are fixed and globally consistent during this pass, $\bm{\Theta}$ adapts cleanly to the shared coordinate system.
-\item \textbf{E-step (2-pass damped Gauss-Newton Laplace, LSTM fixed):} Freeze $\bm{\Theta}^{(r)}$, calibrate $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, and perform $P=2$ re-linearization passes from the shared isotropic prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$:
-$$\bm{\Lambda}_i^{(p)} = \sum_{t\in\mathcal{T}_i} \frac{\bm{g}_{i,t}^{(p)}\bm{g}_{i,t}^{(p)\intercal}}{v^{\text{net},(p)}_{i,t}+\hat{\sigma}^2_{\text{ale}}}, \qquad \bm{\eta}_i^{(p)} = \sum_{t\in\mathcal{T}_i} \frac{\tilde{y}_{i,t}^{(p)}\,\bm{g}_{i,t}^{(p)}}{v^{\text{net},(p)}_{i,t}+\hat{\sigma}^2_{\text{ale}}},$$
-$$\bm{\Sigma}_{\bm{E}_i}^{(p)} = \big(\bm{\Sigma}_0^{-1} + \bm{\Lambda}_i^{(p)}\big)^{-1}, \qquad \bm{\mu}^{\text{raw},(p)}_i = \bm{\Sigma}_{\bm{E}_i}^{(p)}\bm{\eta}_i^{(p)}.$$
-Pass $1$ applies damping $\bm{m}_i^{(1)} = 0.3\bm{m}_i^{(0)} + 0.7\bm{\mu}^{\text{raw},(1)}_i$ before re-linearizing at pass $2$ to obtain $(\bm{\mu}_{\bm{E}_i}^{(r)}, \bm{\Sigma}_{\bm{E}_i}^{(r)})$.
+\setlength{\itemsep}{1pt}
+\item \textbf{M-step (embeddings fixed):} Train LSTM weights $\bm{\Theta}$ for one cuTAGI epoch on \texttt{fit} using fixed $(\bm{\mu}_{\bm{E}_i}^{(r-1)}, \operatorname{diag}(\bm{\Sigma}_{\bm{E}_i}^{(r-1)}))$ via \texttt{forecast\_with\_embeddings} at step-1 training noise $0.25$.
+\item \textbf{E-step (LSTM fixed):} Calibrate $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, then run two damped Gauss-Newton Laplace passes from $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$:
+$$\bm{\Lambda}_i^{(p)} = \sum_{t\in\mathcal{T}_i} \frac{\bm{g}_{i,t}^{(p)}\bm{g}_{i,t}^{(p)\intercal}}{v^{\text{net},(p)}_{i,t}+\hat{\sigma}^2_{\text{ale}}}, \qquad \bm{\eta}_i^{(p)} = \sum_{t\in\mathcal{T}_i} \frac{\tilde{y}_{i,t}^{(p)}\,\bm{g}_{i,t}^{(p)}}{v^{\text{net},(p)}_{i,t}+\hat{\sigma}^2_{\text{ale}}}, \qquad \bm{\Sigma}_{\bm{E}_i}^{(p)} = \big(\bm{\Sigma}_0^{-1}+\bm{\Lambda}_i^{(p)}\big)^{-1}, \qquad \bm{\mu}^{\text{raw},(p)}_i = \bm{\Sigma}_{\bm{E}_i}^{(p)}\bm{\eta}_i^{(p)}.$$
+Pass 1 sets $\bm{m}_i^{(1)} = 0.3\bm{m}_i^{(0)} + 0.7\bm{\mu}^{\text{raw},(1)}_i$; pass 2 re-linearizes at $\bm{m}_i^{(1)}$ and outputs $(\bm{\mu}_{\bm{E}_i}^{(r)}, \bm{\Sigma}_{\bm{E}_i}^{(r)})$.
 \end{enumerate}
-The best round $r^{*}$ is selected by \texttt{val} RMSE. For unseen series, the same 2-pass Gauss-Newton E-step runs strictly on \texttt{prefix} starting from $\mathbf{0}$ under the frozen checkpoint $\bm{\Theta}^{(r^{*})}$.
+Validation RMSE selects the best round $r^{*}$. Unseen series run the same two-pass E-step from $\mathbf{0}$ on \texttt{prefix} using frozen $\bm{\Theta}^{(r^{*})}$.
 
-\section*{2. Empirical Results and Diagnosis}
-\textbf{What improved:} Alternating EM eliminates the \texttt{posthoc\_full} collapse and beats \texttt{online\_diag} on \emph{all} \texttt{periodic\_shape} metrics: unseen similarity rises from $0.173 \to 0.217$ ($+25\%$), unseen 1-NN cluster accuracy rises from $57.5\% \to 69.4\%$, unseen donor-swap gain increases from $7.0\% \to 9.0\%$, and unseen RMSE/LL/CRPS improve to $0.342 / -0.349 / 0.190$. On \texttt{dynamical\_response} seen series, \texttt{em\_full} raises similarity ($0.654 \to 0.683$), seen 1-NN ($0.859 \to 0.869$), and seen LL ($-0.591 \to -0.585$).
+\section*{2. Results and Remaining Gaps}
+Alternating EM repairs the \texttt{posthoc\_full} breakdown and beats \texttt{online\_diag} across every \texttt{periodic\_shape} metric: unseen $\rho$ rises $0.173 \to 0.217$, unseen 1-NN rises $57.5\% \to 69.4\%$, unseen donor gain rises $7.0\% \to 9.0\%$, and unseen RMSE/LL/CRPS improve to $0.342 / -0.349 / 0.190$. On seen \texttt{dynamical\_response} series, similarity rises $0.654 \to 0.683$ and LL improves $-0.591 \to -0.585$.
 
-\textbf{Two remaining limitations:} (1) Keeping an isotropic prior $\bm{\Sigma}_0 = 0.1\mathbf{I}_8$ allows all $8$ coordinates to remain active, inflating effective rank to $6.52$ (Periodic) and $4.65$ (Dynamical) vs.\ true rank $3$. (2) On strongly nonlinear unseen \texttt{dynamical\_response} prefixes, 2 batch passes from $\mathbf{0}$ still under-converge relative to sequential updates (unseen RMSE $0.468$ vs.\ $0.441$ for \texttt{online\_diag}).
+Two defects persist. First, the fixed isotropic prior leaves all eight dimensions active (effective rank $6.52$ on Periodic and $4.65$ on Dynamical vs.\ true rank $3$). Second, two batch passes from $\mathbf{0}$ still under-converge on unseen nonlinear dynamical prefixes (unseen RMSE $0.468$ vs.\ $0.441$ for \texttt{online\_diag}). Method 4 resolves both.
 
 """ + tbl + r"""
-\begin{figure*}[t]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{../figures/similarity_comparison.pdf}
-\vspace{-8pt}
-\caption{Progression of seen and unseen pairwise similarity Spearman $\rho$. Alternating EM consistently improves over \texttt{posthoc\_full}.}
-\end{figure*}
-
-\section*{3. Key Takeaway}
-Alternating EM aligns the LSTM decoder with full-covariance posteriors and removes online coordinate drift, giving immediate gains on periodic generalization and seen dynamical structure. Its two remaining gaps—unshrunk nuisance dimensions and 2-pass unseen nonlinear convergence—are directly resolved by Methods 4 and 6.
+\includegraphics[width=0.78\linewidth]{../figures/similarity_comparison.pdf}
+\vspace{-6pt}
+\caption{Seen and unseen pairwise similarity Spearman $\rho$ across all methods (mean $\pm$ SD, 5 seeds).}
+\end{figure}
 \end{document}
 """
 
 
 def build_04_em_eb() -> str:
-    tbl = method_results_table(
+    tbl = results_table(
         ["online_diag", "em_full", "em_eb", "em_eb_seq"],
         ["em_eb", "em_eb_seq"],
-        "5-seed ablation of Trace-Normalized Empirical-Bayes Prior (EM+EB) and Sequential EKF+Laplace Prefix Inference (EM+EB EKF).",
+        "Trace-Normalized Empirical-Bayes Prior (EM+EB) and Sequential EKF+Laplace upgrade (EM+EB EKF), 5 seeds.",
     )
-    return PREAMBLE + r"""\titleblock{Method 4: Empirical-Bayes Prior Shrinkage \& EKF+Laplace Inference (\texttt{em\_eb}, \texttt{em\_eb\_seq})}{Rotation-invariant ARD covariance shrinkage and sequential nonlinear prefix convergence}
+    return PREAMBLE + r"""\titleblock{Method 4: Empirical-Bayes Prior Shrinkage and EKF+Laplace (\texttt{em\_eb}, \texttt{em\_eb\_seq})}{Rotation-invariant ARD covariance shrinkage and sequential nonlinear prefix inference}
 
-\section*{1. Mathematical Formulation}
-This method introduces two principled Bayesian upgrades on top of \texttt{em\_full}: (i) a rotation-invariant Empirical-Bayes (EB) prior covariance to collapse nuisance dimensions, and (ii) a sequential full-covariance EKF + iterated Laplace prefix encoder (\texttt{em\_eb\_seq}) to guarantee nonlinear mode convergence on unseen series.
+\section*{1. Model and Update Equations}
+This method adds two targeted components to \texttt{em\_full}: a rotation-invariant Empirical-Bayes (EB) prior covariance to collapse nuisance coordinates, and a two-phase EKF+Laplace encoder (\texttt{em\_eb\_seq}) to reach the exact nonlinear mode on unseen prefixes.
 
-\textbf{Rotation-invariant trace-normalized EB prior (\texttt{em\_eb}).} Because LSTM input weights can rotate the latent subspace arbitrarily, diagonal ARD can fail to prune rotated nuisance directions. Instead, after each seen-series E-step we update the full shared prior covariance $\bm{\Sigma}_0 \in \mathbb{R}^{\mathtt{E}\times\mathtt{E}}$:
-$$\tilde{\bm{\Sigma}}_0 = \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\Big(\bm{\mu}_{\bm{E}_i}\bm{\mu}_{\bm{E}_i}^{\intercal} + \bm{\Sigma}_{\bm{E}_i}\Big) + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}},$$
-followed by \emph{trace normalization} to preserve the total prior variance budget $\mathtt{E}\sigma_0^2 = 0.8$:
-$$\bm{\Sigma}_0 \leftarrow \frac{\mathtt{E}\sigma_0^2}{\operatorname{tr}(\tilde{\bm{\Sigma}}_0)}\,\tilde{\bm{\Sigma}}_0 + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \qquad \epsilon_{\text{floor}}=10^{-4}.$$
-Trace normalization prevents scale non-identifiability drift ($\bm{e}_i \to \alpha\bm{e}_i$, $\mathbf{W}^{e}\to\alpha^{-1}\mathbf{W}^{e}$) that otherwise saturates LSTM gates, while reallocating prior variance from uninformative directions (whose eigenvalues contract toward $\epsilon_{\text{floor}}$) into the active 3D subspace.
+\begin{center}
+\begin{tikzpicture}[node distance=14pt]
+  \node[box] (em) {Seen EM loop\\($\bm{\Theta} \leftrightarrow \bm{E}_i$)};
+  \node[prior, right=22pt of em] (eb) {Trace-norm EB prior\\$\bm{\Sigma}_0 \leftarrow \frac{\mathtt{E}\sigma_0^2}{\operatorname{tr}(\tilde{\bm{\Sigma}}_0)}\tilde{\bm{\Sigma}}_0$};
+  \node[box, right=42pt of eb, fill=blue!9] (pha) {\textbf{Unseen Phase A}\\Chronological EKF\\(chunks of 10 steps)};
+  \node[outbox, right=28pt of pha] (phb) {\textbf{Unseen Phase B}\\4-pass Laplace\\from frozen $\bm{\Sigma}_0$};
+  \draw[arr] (em.15) to[bend left=14] (eb.165);
+  \draw[arr] (eb.195) to[bend left=14] (em.-15);
+  \draw[darr] (eb) -- node[lbl, above=2pt] {freeze $\bm{\Theta},\bm{\Sigma}_0$} (pha);
+  \draw[arr] (pha) -- node[lbl, above=2pt] {$\bm{m}_i^{\text{ekf}}$} (phb);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Sequential EKF + Iterated Laplace prefix inference (\texttt{em\_eb\_seq}).} To fix under-convergence of 2-pass batch linearization from $\mathbf{0}$ on nonlinear unseen dynamics, we replace unseen prefix inference with two phases (and use $4$ damped passes on seen E-steps):
+\textbf{Trace-normalized EB prior (\texttt{em\_eb}).} Because LSTM weights can rotate the latent subspace, diagonal ARD misses rotated nuisance axes. After each seen-series E-step, we form the full posterior second moment and normalize its trace to the fixed budget $\mathtt{E}\sigma_0^2 = 0.8$:
+$$\tilde{\bm{\Sigma}}_0 = \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\Big(\bm{\mu}_{\bm{E}_i}\bm{\mu}_{\bm{E}_i}^{\intercal} + \bm{\Sigma}_{\bm{E}_i}\Big) + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \qquad \bm{\Sigma}_0 \leftarrow \frac{\mathtt{E}\sigma_0^2}{\operatorname{tr}(\tilde{\bm{\Sigma}}_0)}\,\tilde{\bm{\Sigma}}_0 + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \quad \epsilon_{\text{floor}}=10^{-4}.$$
+Trace normalization blocks scale drift ($\bm{e}_i \to \alpha\bm{e}_i$, $\mathbf{W}^{e}\to\alpha^{-1}\mathbf{W}^{e}$) that would saturate LSTM gates, while shifting prior variance from uninformative directions into the active 3D subspace.
+
+\textbf{Sequential EKF + Iterated Laplace (\texttt{em\_eb\_seq}).} Seen E-steps run four damped Gauss-Newton passes ($\lambda_{\text{damp}}=0.6$). Unseen prefixes infer $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ in two phases under the frozen LSTM and frozen $\bm{\Sigma}_0$:
 \begin{enumerate}
-\setlength{\itemsep}{2pt}\setlength{\leftmargin}{12pt}
-\item \textbf{Phase A (Chronological Full-Covariance EKF Walk):} Initialize $(\bm{\Lambda}_i^{(0)}, \bm{\eta}_i^{(0)}) = (\bm{\Sigma}_0^{-1}, \mathbf{0})$ and step chronologically across prefix chunks $b=1,\dots,\mathtt{B}_{\text{pre}}$ of width $10$. Linearizing each chunk at the running mean $\bm{m}_i^{(b-1)}$ gives $(\Delta\bm{\Lambda}_{i,b}, \Delta\bm{\eta}_{i,b})$ and updates:
-$$\bm{\Lambda}_i^{(b)} = \bm{\Lambda}_i^{(b-1)} + \Delta\bm{\Lambda}_{i,b}, \qquad \bm{\eta}_i^{(b)} = \bm{\eta}_i^{(b-1)} + \Delta\bm{\eta}_{i,b},$$
-$$\bm{m}_i^{(b)} = 0.25\,\bm{m}_i^{(b-1)} + 0.75\,(\bm{\Lambda}_i^{(b)})^{-1}\bm{\eta}_i^{(b)}.$$
-\item \textbf{Phase B (Order-Invariant Iterated Laplace Refinement):} Starting from $\bm{m}_i^{(\mathtt{B}_{\text{pre}})}$, perform $4$ damped Gauss-Newton passes ($\lambda_{\text{damp}}=0.6$) over the full prefix from the frozen shared prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$, erasing chunk-order dependence while locking onto the exact nonlinear Laplace mode $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$.
+\setlength{\itemsep}{1pt}
+\item \textbf{Phase A (Chronological full-covariance EKF walk):} Initialize $(\bm{\Lambda}_i^{(0)}, \bm{\eta}_i^{(0)}) = (\bm{\Sigma}_0^{-1}, \mathbf{0})$ and march across chronological prefix chunks $b=1,\dots,\mathtt{B}_{\text{pre}}$ of width $10$. Linearizing chunk $b$ at $\bm{m}_i^{(b-1)}$ gives $(\Delta\bm{\Lambda}_{i,b}, \Delta\bm{\eta}_{i,b})$ and updates:
+$$\bm{\Lambda}_i^{(b)} = \bm{\Lambda}_i^{(b-1)} + \Delta\bm{\Lambda}_{i,b}, \qquad \bm{\eta}_i^{(b)} = \bm{\eta}_i^{(b-1)} + \Delta\bm{\eta}_{i,b}, \qquad \bm{m}_i^{(b)} = 0.25\,\bm{m}_i^{(b-1)} + 0.75\,(\bm{\Lambda}_i^{(b)})^{-1}\bm{\eta}_i^{(b)}.$$
+\item \textbf{Phase B (Order-invariant Laplace refinement):} Starting from $\bm{m}_i^{(\mathtt{B}_{\text{pre}})}$, run four damped Gauss-Newton passes ($\lambda_{\text{damp}}=0.6$) over the full prefix from the frozen prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$. Phase B removes chunk-order dependence and locks onto the nonlinear full-covariance mode.
 \end{enumerate}
 
-\section*{2. Empirical Results}
-\textbf{Rank collapse:} Trace-normalized EB shrinkage collapses effective rank immediately from $6.52 \to 5.21$ (Periodic) and $4.65 \to 3.26$ (Dynamical, matching true rank $3$).
-
-\textbf{Breakthrough from EKF+Laplace (\texttt{em\_eb\_seq}):} Adding sequential EKF+Laplace resolves the unseen dynamical gap completely and delivers the \textbf{best unseen 1-step probabilistic forecasts across all 13 arms on both regimes}:
-\begin{itemize}
-\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
-\item \texttt{periodic\_shape}: Unseen RMSE $0.341$, MAE $0.266$, LL $-0.346$, CRPS $0.190$; unseen $\rho$ jumps $+42\%$ over \texttt{online\_diag} ($0.173 \to 0.246$), unseen $R^2$ rises $0.157 \to 0.227$.
-\item \texttt{dynamical\_response}: Unseen RMSE drops $0.470 \to \mathbf{0.433}$ (beating \texttt{online\_diag}'s $0.441$), unseen LL jumps $-0.680 \to \mathbf{-0.583}$, CRPS drops $0.255 \to \mathbf{0.234}$, unseen $\rho$ rises to $0.688$, and unseen subspace $R^2$ leaps from $0.013 \to \mathbf{0.526\pm 0.052}$ (vs.\ $0.387\pm 0.177$ for \texttt{online\_diag}).
-\end{itemize}
+\section*{2. Results}
+Trace-normalized EB shrinkage cuts effective rank immediately ($6.52 \to 5.21$ on Periodic; $4.65 \to 3.26$ on Dynamical, matching true rank $3$). Adding EKF+Laplace (\texttt{em\_eb\_seq}) removes the unseen dynamical error gap and delivers the \textbf{best unseen 1-step forecasts of all 13 arms on both regimes}: Periodic unseen RMSE $0.341$, LL $-0.346$, CRPS $0.190$ (unseen $\rho$ up $+42\%$ over \texttt{online\_diag}, $0.173 \to 0.246$); Dynamical unseen RMSE $0.433$ (vs.\ $0.441$ \texttt{online\_diag}), LL $-0.583$, CRPS $0.234$, unseen $\rho=0.688$, and unseen subspace $R^2=0.526 \pm 0.052$ (vs.\ $0.387 \pm 0.177$).
 
 """ + tbl + r"""
-\begin{figure}[h]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{../figures/unseen_forecast_uncertainty.pdf}
-\vspace{-10pt}
-\caption{Unseen \texttt{dynamical\_response} test series (seed 11) with \texttt{em\_eb\_seq}: nested $\pm 1\sigma_{\text{epi}}$ (blue) and $\pm 1\sigma_{\text{total}}$ (green) bands track observations cleanly.}
+\includegraphics[width=0.50\linewidth]{../figures/unseen_forecast_uncertainty.pdf}
+\vspace{-6pt}
+\caption{Unseen \texttt{dynamical\_response} test trajectory (seed 11) from \texttt{em\_eb\_seq}, showing nested $\pm 1\sigma_{\text{epi}}$ (blue) and $\pm 1\sigma_{\text{total}}$ (green) bands.}
 \end{figure}
-
-\section*{3. Key Takeaway}
-\texttt{em\_eb\_seq} is the strongest single-stage 1-step method overall: trace-normalized EB shrinkage removes nuisance dimensions without gate saturation, and EKF+Laplace brings nonlinear unseen-series inference to exact full-covariance convergence.
 \end{document}
 """
 
 
 def build_05_em_gmm() -> str:
-    tbl = method_results_table(
+    tbl = results_table(
         ["online_diag", "em_eb_seq", "em_gmm", "em_gmm_seq"],
         ["em_gmm", "em_gmm_seq"],
-        "5-seed ablation of Hierarchical Gaussian Mixture Prior (EM+GMM) and its EKF+Laplace upgrade (EM+GMM EKF).",
+        "Hierarchical Gaussian Mixture Prior (EM+GMM) and EKF+Laplace upgrade (EM+GMM EKF), 5 seeds.",
     )
     return PREAMBLE + r"""\titleblock{Method 5: Hierarchical Gaussian Mixture Prior (\texttt{em\_gmm}, \texttt{em\_gmm\_seq})}{Exact linearized component evidence and moment-matched mixture posteriors}
 
-\section*{1. Mathematical Formulation}
-When time series belong to latent families or clusters with smooth within-cluster variation, a unimodal prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ pulls every series toward the global origin. \texttt{em\_gmm} replaces the unimodal prior with an empirical-Bayes $\mathtt{K}$-component Gaussian Mixture prior:
+\section*{1. Model and Update Equations}
+A unimodal prior $\mathcal{N}(\mathbf{0}, \bm{\Sigma}_0)$ pulls every series toward the origin. When series form latent families, \texttt{em\_gmm} replaces that prior with a $\mathtt{K}$-component Gaussian Mixture:
 $$f(\bm{e}_i) = \sum_{k=1}^{\mathtt{K}} \pi_k\,\mathcal{N}(\bm{e}_i;\, \bm{m}_k,\, \mathbf{C}_k), \qquad \sum_{k=1}^{\mathtt{K}} \pi_k = 1, \quad \pi_k > 0.$$
-To avoid leaking the true cluster count ($\mathtt{K}_{\text{true}}=4$), at EM round 1 we evaluate candidates $\mathtt{K}\in\{2,4,6\}$ fitted on \texttt{fit} sufficient statistics and select $\mathtt{K}^{*}$ strictly by \texttt{val} Gaussian NLL.
+To avoid leaking $\mathtt{K}_{\text{true}}=4$, round 1 fits candidates $\mathtt{K} \in \{2,4,6\}$ on \texttt{fit} sufficient statistics and selects $\mathtt{K}^{*}$ strictly by \texttt{val} Gaussian NLL.
 
-\textbf{Exact linearized component evidence and posterior.} Given series $i$'s sufficient likelihood natural parameters $(\bm{\Lambda}_i, \bm{\eta}_i)$, conditioning component $k$ yields a closed-form Gaussian conditional posterior:
-$$\bm{\Sigma}_{i|k} = \big(\mathbf{C}_k^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{i|k} = \bm{\Sigma}_{i|k}\big(\mathbf{C}_k^{-1}\bm{m}_k + \bm{\eta}_i\big).$$
-Integrating out $\bm{E}_i$ gives the exact log marginal evidence of component $k$ up to a data-only constant independent of $k$:
-\begin{align*}
-\ln\mathcal{L}_{i,k} &= \tfrac{1}{2}\big(\ln|\bm{\Sigma}_{i|k}| - \ln|\mathbf{C}_k| \\
-&\qquad + \bm{\mu}_{i|k}^{\intercal}\bm{\Sigma}_{i|k}^{-1}\bm{\mu}_{i|k} - \bm{m}_k^{\intercal}\mathbf{C}_k^{-1}\bm{m}_k\big) + \text{const}_i.
-\end{align*}
-Exact posterior responsibilities follow by Bayes' rule:
-$$\gamma_{i,k} = \frac{\pi_k\exp(\ln\mathcal{L}_{i,k})}{\sum_{j=1}^{\mathtt{K}}\pi_j\exp(\ln\mathcal{L}_{i,j})}.$$
-To pass a single Gaussian input into cuTAGI while preserving between-cluster uncertainty, we collapse the mixture via exact moment matching:
-\begin{align*}
-\bm{\mu}_{\bm{E}_i} &= \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\bm{\mu}_{i|k}, \\
-\bm{\Sigma}_{\bm{E}_i} &= \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\Big(\bm{\Sigma}_{i|k} + (\bm{\mu}_{i|k}-\bm{\mu}_{\bm{E}_i})(\bm{\mu}_{i|k}-\bm{\mu}_{\bm{E}_i})^{\intercal}\Big).
-\end{align*}
+\begin{center}
+\begin{tikzpicture}[node distance=13pt]
+  \node[box] (stats) {Series stats\\$(\bm{\Lambda}_i, \bm{\eta}_i)$};
+  \node[prior, right=16pt of stats] (comp) {Condition $\mathtt{K}$ components\\$(\bm{\mu}_{i|k},\bm{\Sigma}_{i|k}),\; \ln\mathcal{L}_{i,k}$};
+  \node[box, right=16pt of comp] (resp) {Bayes weights\\$\gamma_{i,k} \propto \pi_k\mathcal{L}_{i,k}$};
+  \node[outbox, right=16pt of resp] (coll) {Moment-matched collapse\\$(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$};
+  \node[prior, below=10pt of comp] (mstep) {Hierarchical prior M-step: update $(\pi_k, \bm{m}_k, \mathbf{C}_k)$ (trace-normalized)};
+  \draw[arr] (stats) -- (comp);
+  \draw[arr] (comp) -- (resp);
+  \draw[arr] (resp) -- (coll);
+  \draw[darr] (resp.south) |- (mstep.east);
+  \draw[darr] (mstep.north) -- (comp.south);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Trace-normalized hierarchical prior M-step.} With effective cluster counts $N_k = \sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}$ and Dirichlet smoothing $\alpha_0=0.5$:
-$$\pi_k \leftarrow \frac{N_k+\alpha_0}{\mathtt{N}_{\text{seen}}+\mathtt{K}\alpha_0}, \qquad \bm{m}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}\bm{\mu}_{i|k},$$
-$$\mathbf{C}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}\Big(\bm{\Sigma}_{i|k}+(\bm{\mu}_{i|k}-\bm{m}_k)(\bm{\mu}_{i|k}-\bm{m}_k)^{\intercal}\Big)+\epsilon_{\text{cov}}\mathbf{I}_{\mathtt{E}},$$
-with total mixture second moment $\sum_k \pi_k(\mathbf{C}_k+\bm{m}_k\bm{m}_k^{\intercal})$ rescaled to $\mathtt{E}\sigma_0^2$ to prevent scale drift. In \texttt{em\_gmm\_seq}, unseen prefixes first walk chronologically via Phase A full-covariance EKF (initialized at the mixture mean and total covariance), then refine via 4 passes of exact Phase B GMM Laplace conditioning under the frozen $(\pi_k,\bm{m}_k,\mathbf{C}_k)$.
+\textbf{Exact linearized component evidence and posterior collapse.} Given $(\bm{\Lambda}_i, \bm{\eta}_i)$, conditioning component $k$ yields a closed-form Gaussian posterior and exact log marginal evidence (up to a data-only constant):
+$$\bm{\Sigma}_{i|k} = \big(\mathbf{C}_k^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{i|k} = \bm{\Sigma}_{i|k}\big(\mathbf{C}_k^{-1}\bm{m}_k + \bm{\eta}_i\big),$$
+$$\ln\mathcal{L}_{i,k} = \tfrac{1}{2}\Big(\ln|\bm{\Sigma}_{i|k}| - \ln|\mathbf{C}_k| + \bm{\mu}_{i|k}^{\intercal}\bm{\Sigma}_{i|k}^{-1}\bm{\mu}_{i|k} - \bm{m}_k^{\intercal}\mathbf{C}_k^{-1}\bm{m}_k\Big) + \text{const}_i, \qquad \gamma_{i,k} = \frac{\pi_k\exp(\ln\mathcal{L}_{i,k})}{\sum_{j=1}^{\mathtt{K}}\pi_j\exp(\ln\mathcal{L}_{i,j})}.$$
+Exact moment matching collapses the posterior mixture into one Gaussian for cuTAGI while keeping between-component variance:
+$$\bm{\mu}_{\bm{E}_i} = \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\bm{\mu}_{i|k}, \qquad \bm{\Sigma}_{\bm{E}_i} = \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\Big(\bm{\Sigma}_{i|k} + (\bm{\mu}_{i|k}-\bm{\mu}_{\bm{E}_i})(\bm{\mu}_{i|k}-\bm{\mu}_{\bm{E}_i})^{\intercal}\Big).$$
 
-\section*{2. Empirical Results}
-\begin{itemize}
-\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
-\item \textbf{Strongest linear subspace alignment \& local retrieval on Dynamical unseen series:} \texttt{em\_gmm\_seq} achieves the \textbf{highest unseen subspace $R^2$ of all 13 arms ($0.586\pm 0.077$ vs.\ $0.387$ \texttt{online\_diag})}, the \textbf{highest unseen Top-5 neighbor overlap ($0.646\pm 0.031$)}, and $85.6\%\pm 3.6\%$ unseen 1-NN cluster accuracy, while beating \texttt{online\_diag} on unseen RMSE/LL/CRPS ($0.439 / -0.596 / 0.236$).
-\item \textbf{Tight rank compression:} On \texttt{periodic\_shape}, the hierarchical mixture collapses effective rank from $5.66$ (\texttt{online\_diag}) down to $3.10$ (\texttt{em\_gmm}) and $2.59$ (\texttt{em\_gmm\_seq}), achieving the best single-stage seen LL ($-0.339$).
-\item \textbf{Cosine vs.\ Euclidean trade-off:} Pulling series strongly toward discrete cluster prototypes sharpens local neighborhood accuracy (Top-5, 1-NN, linear $R^2$), but slightly compresses within-cluster angular spread, making global cosine Spearman $\rho$ ($0.596$) slightly lower than unimodal \texttt{em\_eb\_seq} ($0.688$).
-\end{itemize}
+\textbf{Trace-normalized hierarchical M-step.} With $N_k = \sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}$ and Dirichlet smoothing $\alpha_0=0.5$, the prior updates are:
+$$\pi_k \leftarrow \frac{N_k+\alpha_0}{\mathtt{N}_{\text{seen}}+\mathtt{K}\alpha_0}, \qquad \bm{m}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}\bm{\mu}_{i|k}, \qquad \mathbf{C}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\gamma_{i,k}\Big(\bm{\Sigma}_{i|k}+(\bm{\mu}_{i|k}-\bm{m}_k)(\bm{\mu}_{i|k}-\bm{m}_k)^{\intercal}\Big)+\epsilon_{\text{cov}}\mathbf{I}_{\mathtt{E}},$$
+rescaled so $\operatorname{tr}(\sum_k \pi_k(\mathbf{C}_k+\bm{m}_k\bm{m}_k^{\intercal})) = \mathtt{E}\sigma_0^2$. In \texttt{em\_gmm\_seq}, unseen prefixes first run Phase A full-covariance EKF from the mixture mean and total covariance, then refine with four Phase B GMM Laplace passes under frozen $(\pi_k,\bm{m}_k,\mathbf{C}_k)$.
+
+\section*{2. Results}
+\texttt{em\_gmm\_seq} achieves the \textbf{highest unseen subspace $R^2$ of all 13 arms ($0.586 \pm 0.077$ vs.\ $0.387$ for \texttt{online\_diag})} and the \textbf{highest unseen Top-5 neighbor overlap ($0.646 \pm 0.031$)} on \texttt{dynamical\_response}, with $85.6\% \pm 3.6\%$ unseen 1-NN accuracy and better unseen RMSE/LL/CRPS than \texttt{online\_diag} ($0.439 / -0.596 / 0.236$). On \texttt{periodic\_shape}, it compresses effective rank from $5.66$ down to $2.59$ and reaches the best single-stage seen LL ($-0.339$). Pulling series toward cluster centers sharpens local neighborhood precision ($R^2$, Top-5, 1-NN), but slightly narrows within-cluster angular spread, placing global cosine $\rho$ ($0.596$) below unimodal \texttt{em\_eb\_seq} ($0.688$).
 
 """ + tbl + r"""
-\begin{figure*}[t]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{../figures/forecast_calibration.pdf}
-\vspace{-8pt}
-\caption{Upgrading \texttt{em\_gmm} to EKF+Laplace (\texttt{em\_gmm\_seq}, red diamond) eliminates the unseen dynamical RMSE gap and beats \texttt{online\_diag} on both regimes.}
-\end{figure*}
-
-\section*{3. Key Takeaway}
-Exact linearized GMM conditioning provides principled Bayesian clustering without labels, maximizing unseen subspace $R^2$ ($0.586$) and Top-5 neighbor precision ($0.646$) on dynamical series. Combining it with a multi-step representation stage (Method 6) further boosts global cosine similarity and seen forecast accuracy.
+\includegraphics[width=0.74\linewidth]{../figures/forecast_calibration.pdf}
+\vspace{-6pt}
+\caption{Unseen RMSE vs.\ log-likelihood (5 seeds). \texttt{em\_gmm\_seq} (red diamond) eliminates the unseen dynamical error gap and beats \texttt{online\_diag} on both regimes.}
+\end{figure}
 \end{document}
 """
 
 
 def build_06_multistep_twostage() -> str:
-    tbl = method_results_table(
+    tbl = results_table(
         ["online_diag", "em_eb_ms", "em_gmm_ms", "em_eb_ms_2stage", "em_gmm_ms_2stage"],
         ["em_eb_ms", "em_eb_ms_2stage", "em_gmm_ms_2stage"],
-        "5-seed comparison of Multi-Step (H=6) and Two-Stage Decoupled 1-Step arms against Online Diagonal baseline.",
+        "Multi-Step (H=6) and Two-Stage Decoupled 1-Step arms vs.\ Online Diagonal baseline (mean $\pm$ SD, 5 seeds).",
     )
-    return PREAMBLE + r"""\titleblock{Method 6: Multi-Step Direct Objective \& Two-Stage Readout (\texttt{em\_*\_ms}, \texttt{*\_2stage})}{Amplifying persistent-identity Fisher information without sacrificing 1-step precision}
+    return PREAMBLE + r"""\titleblock{Method 6: Multi-Step Objective and Two-Stage Readout (\texttt{em\_*\_ms}, \texttt{*\_2stage})}{Amplifying persistent-identity Fisher information while preserving 1-step accuracy}
 
-\section*{1. Mathematical Formulation}
-\textbf{Why 1-step training under-identifies global shape.} When predicting only $h=1$ step ahead from lookback $\mathtt{W}=16$, recent autocorrelation $x_{i,t}$ explains most variance on \texttt{periodic\_shape}, leaving small embedding Jacobians $\bm{g}_{i,t,1}$ and weak similarity signal (all 1-step neural methods plateau around $\rho\approx 0.17\text{--}0.25$).
+\section*{1. Model and Update Equations}
+One-step training from lookback $\mathtt{W}=16$ lets short-term autocorrelation explain most variance on \texttt{periodic\_shape}, producing small ID Jacobians and weak similarity ($\rho \approx 0.17\text{--}0.25$). Widening the linear readout to $\mathtt{H}=6$ direct outputs $\hat{\bm{y}}_{i,t} = [f_1,\dots,f_{\mathtt{H}}]^{\intercal}$ forces the LSTM to encode persistent series identity.
 
-\textbf{Direct $\mathtt{H}$-step objective (\texttt{em\_eb\_ms}, \texttt{em\_gmm\_ms}).} We widen only the linear readout layer to $\mathtt{H}=6$ direct outputs $\hat{\bm{y}}_{i,t} = [f_1,\dots,f_{\mathtt{H}}]^{\intercal}$ predicting $[x_{i,t+1},\dots,x_{i,t+\mathtt{H}}]^{\intercal}$ simultaneously. Calling \texttt{Sequential.input\_sensitivity(h)} for $h=0,\dots,\mathtt{H}-1$ forms the tied Jacobian matrix $\mathbf{G}_{i,t} \in \mathbb{R}^{\mathtt{H}\times\mathtt{E}}$, and the E-step accumulates multi-horizon Fisher information:
+\begin{center}
+\begin{tikzpicture}[node distance=14pt]
+  \node[box, fill=blue!9] (s1) {\textbf{Stage 1: Multi-Step Encoder}\\$\mathtt{H}=6$ EM+EB/GMM LSTM\\$\bm{\Lambda}_i = \sum_{t,h} \bm{g}_{i,t,h}\bm{g}_{i,t,h}^{\intercal}/r_{i,t,h}$};
+  \node[prior, right=16pt of s1] (emb) {Frozen Gaussian IDs\\$(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$\\(EKF+Laplace on unseen)};
+  \node[box, right=16pt of emb, fill=teal!9] (s2) {\textbf{Stage 2: 1-Step Forecaster}\\Dedicated $\mathtt{H}=1$ cuTAGI LSTM\\trained on \texttt{fit} with frozen IDs};
+  \node[outbox, right=16pt of s2] (out) {Test 1-step forecast\\$\sigma^2_{\text{epi}}=v^{\text{net,S2}}+\bm{g}^{\text{S2}\intercal}\bm{\Sigma}_{\bm{E}_i}\bm{g}^{\text{S2}}$};
+  \draw[arr] (s1) -- (emb);
+  \draw[arr] (emb) -- (s2);
+  \draw[arr] (s2) -- (out);
+\end{tikzpicture}
+\end{center}
+
+\textbf{Multi-step Fisher accumulation (\texttt{em\_eb\_ms}, \texttt{em\_gmm\_ms}).} Calling \texttt{input\_sensitivity(h)} for $h=0,\dots,\mathtt{H}-1$ forms $\mathbf{G}_{i,t} \in \mathbb{R}^{\mathtt{H}\times\mathtt{E}}$, and the E-step sums multi-horizon information using per-horizon noise $\hat{\sigma}^2_{\text{ale},h}$ calibrated on \texttt{cal}:
 $$\bm{\Lambda}_i = \sum_{t\in\mathcal{T}_i}\sum_{h=1}^{\mathtt{H}} \frac{\bm{g}_{i,t,h}\bm{g}_{i,t,h}^{\intercal}}{v^{\text{net}}_{i,t,h}+\hat{\sigma}^2_{\text{ale},h}}, \qquad \bm{\eta}_i = \sum_{t\in\mathcal{T}_i}\sum_{h=1}^{\mathtt{H}} \frac{\tilde{y}_{i,t,h}\,\bm{g}_{i,t,h}}{v^{\text{net}}_{i,t,h}+\hat{\sigma}^2_{\text{ale},h}}.$$
-Here per-horizon noise $\hat{\sigma}^2_{\text{ale},h}$ is calibrated independently on \texttt{cal}. During the cuTAGI M-step, step-1 training noise is anchored at $0.25$ and longer horizons are weighted by $\sigma^2_{\text{train},h} = 0.25\,\operatorname{clip}(\hat{\sigma}^2_{\text{ale},h}/\hat{\sigma}^2_{\text{ale},1},\, 1,\, 10)$ so noisier distant shocks never drown out near-term dynamics.
+During the cuTAGI M-step, step-1 training noise stays at $0.25$ while longer horizons scale by $\sigma^2_{\text{train},h} = 0.25\,\operatorname{clip}(\hat{\sigma}^2_{\text{ale},h}/\hat{\sigma}^2_{\text{ale},1},\, 1,\, 10)$ so unpredictable distant shocks never distort near-term weights.
 
-\textbf{Two-stage decoupled forecaster (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage}).} Multi-step training dramatically strengthens embedding similarity, but sharing 24 hidden units across 6 horizons slightly degrades single-step accuracy ($0.342 \to 0.359$ on Periodic). The two-stage architecture decouples representation from 1-step forecasting with zero leakage:
-\begin{enumerate}
-\setlength{\itemsep}{1pt}\setlength{\leftmargin}{12pt}
-\item \textbf{Stage 1 (Multi-step Encoder):} Fit the $\mathtt{H}=6$ EM+EB (or EM+GMM) LSTM on \texttt{fit}/\texttt{cal}/\texttt{val}; infer frozen Gaussian embeddings $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ for seen series (from \texttt{fit}) and unseen series (from \texttt{prefix} via EKF+Laplace).
-\item \textbf{Stage 2 (Dedicated 1-Step cuTAGI Forecaster):} Freeze Stage-1 embeddings and train a dedicated 1-step ($\mathtt{H}=1$) 24-unit cuTAGI LSTM on \texttt{fit} via \texttt{forecast\_with\_embeddings}, selecting checkpoints on \texttt{val} and calibrating $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}. Test predictions propagate full Stage-1 embedding uncertainty: $\sigma^2_{\text{epi},i,t} = v^{\text{net,S2}}_{i,t} + \bm{g}_{i,t}^{\text{S2}\intercal}\bm{\Sigma}_{\bm{E}_i}\bm{g}_{i,t}^{\text{S2}}$.
-\end{enumerate}
+\textbf{Two-stage decoupled readout (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage}).} Sharing 24 hidden units across six horizons raises Periodic 1-step RMSE ($0.342 \to 0.359$). Decoupling representation from forecasting removes this penalty without leakage: Stage 1 fits the $\mathtt{H}=6$ encoder on \texttt{fit}/\texttt{cal}/\texttt{val} and infers frozen $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ (using EKF+Laplace on unseen \texttt{prefix}); Stage 2 trains a dedicated 1-step 24-unit cuTAGI LSTM on \texttt{fit} with those frozen embeddings, selects checkpoints on \texttt{val}, calibrates $\hat{\sigma}^2_{\text{ale}}$ on \texttt{cal}, and propagates full Stage-1 embedding covariance at test time.
 
-\section*{2. Empirical Results}
-\begin{itemize}
-\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
-\item \textbf{Best neural similarity across both regimes:} On \texttt{periodic\_shape}, \texttt{em\_eb\_ms} and \texttt{em\_eb\_ms\_2stage} lift unseen $\rho$ by $+68\text{--}75\%$ over \texttt{online\_diag} ($0.173 \to 0.290\text{--}0.302$), unseen 1-NN from $57.5\% \to \mathbf{79.4\text{--}80.0\%}$, unseen $R^2$ from $0.157 \to \mathbf{0.299}$, and unseen donor-swap gain from $7.0\% \to \mathbf{19.0\%}$.
-\item \textbf{Top dynamical representation \& exact rank:} \texttt{em\_eb\_ms\_2stage} achieves the \textbf{highest unseen similarity $\rho$ ($0.697\pm 0.044$)} and \textbf{highest donor gain ($57.1\%$)} of all 13 arms; \texttt{em\_gmm\_ms\_2stage} achieves the \textbf{highest unseen 1-NN ($86.3\%$)} and exact effective rank $\mathbf{3.01\pm 0.62}$ (true $=3$).
-\item \textbf{Forecast recovery:} Stage 2 recovers 1-step precision completely—\texttt{em\_gmm\_ms\_2stage} gets the \textbf{best seen Periodic RMSE/LL/CRPS ($0.337/-0.326/0.187$)} of all 13 arms, and both 2-stage arms beat \texttt{online\_diag} on unseen Dynamical RMSE ($0.437\text{--}0.438$ vs.\ $0.441$) and LL ($-0.596\text{--}-0.599$ vs.\ $-0.600$).
-\end{itemize}
+\section*{2. Results}
+Multi-step supervision drives the largest neural similarity gains on both regimes. On \texttt{periodic\_shape}, \texttt{em\_eb\_ms\_2stage} raises unseen $\rho$ by $+68\%$ over \texttt{online\_diag} ($0.173 \to 0.290$), unseen 1-NN from $57.5\% \to 79.4\%$, unseen $R^2$ from $0.157 \to \mathbf{0.299}$, and donor gain from $7.0\% \to \mathbf{19.0\%}$; \texttt{em\_gmm\_ms\_2stage} achieves the \textbf{best seen Periodic RMSE/LL/CRPS of all 13 arms ($0.337 / -0.326 / 0.187$)}. On \texttt{dynamical\_response}, \texttt{em\_eb\_ms\_2stage} achieves the \textbf{highest unseen $\rho$ ($0.697 \pm 0.044$)} and \textbf{highest donor gain ($57.1\%$)}, while \texttt{em\_gmm\_ms\_2stage} achieves the \textbf{highest unseen 1-NN ($86.3\%$)} and exact effective rank $\mathbf{3.01 \pm 0.62}$ (true $=3$); both beat \texttt{online\_diag} on unseen RMSE and LL.
 
 """ + tbl + r"""
-\begin{figure*}[t]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{../figures/embedding_geometry_dynamical.pdf}
-\vspace{-8pt}
-\caption{2D PCA of \texttt{dynamical\_response} embeddings (seed 11; $\bullet$ seen, $\triangle$ unseen). \texttt{2-Stage EB} recovers the 4-cluster tetrahedral layout cleanly.}
-\end{figure*}
-
-\section*{3. Key Takeaway}
-Multi-step supervision is the single strongest driver of embedding similarity recovery, and decoupling a dedicated 1-step Stage-2 forecaster eliminates its 1-step accuracy penalty, yielding simultaneously strong similarity geometry and calibrated forecasts.
+\includegraphics[width=0.82\linewidth]{../figures/embedding_geometry_dynamical.pdf}
+\vspace{-6pt}
+\caption{2D PCA of \texttt{dynamical\_response} embeddings (seed 11; $\bullet$ seen, $\triangle$ unseen). \texttt{2-Stage EB} recovers the four tetrahedral clusters cleanly.}
+\end{figure}
 \end{document}
 """
 
 
 def build_07_cycle_pca() -> str:
-    tbl = method_results_table(
+    tbl = results_table(
         ["online_diag", "em_eb_seq", "em_eb_ms_2stage", "cycle_pca_ref"],
         ["cycle_pca_ref"],
-        "5-seed comparison of Analytical Repeated-Cycle PCA against neural cuTAGI embedding methods.",
+        "Analytical Repeated-Cycle PCA vs.\ neural cuTAGI embedding methods (mean $\pm$ SD, 5 seeds).",
     )
     return PREAMBLE + r"""\titleblock{Method 7: Analytical Repeated-Cycle Empirical-Bayes Reference (\texttt{cycle\_pca\_ref})}{Whitened-PCA seasonal factor model contrasting periodic and dynamical regimes}
 
-\section*{1. Mathematical Formulation}
-\texttt{cycle\_pca\_ref} serves as a non-neural analytical benchmark implementing the repeated-cycle empirical-Bayes model previously validated on weekly HQ sensors. It assumes every series $i$ repeats a calendar-aligned cycle of known period $\mathtt{P}=24$. Letting $\bm{x}_{i,c} \in \mathbb{R}^{\mathtt{P}}$ denote series $i$'s standardized readings in complete cycle $c \in \{1,\dots,\mathtt{C}\}$, the generative model is:
-$$\bm{x}_{i,c} = \bm{\mu} + \mathbf{B}\bm{z}_i + \bm{\epsilon}_{i,c}, \qquad \bm{Z}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Lambda}), \qquad \bm{E}_{i,c} \sim \mathcal{N}(\mathbf{0}, \mathbf{R}),$$
-where $\bm{\mu}\in\mathbb{R}^{\mathtt{P}}$ is the shared mean cycle, $\mathbf{B}\in\mathbb{R}^{\mathtt{P}\times d}$ ($d=4$) contains the shared shape basis directions, $\bm{\Lambda}=\operatorname{diag}(\lambda_1,\dots,\lambda_d)$ is the diagonal prior variance of series coordinates $\bm{z}_i$, and $\mathbf{R}\in\mathbb{R}^{\mathtt{P}\times\mathtt{P}}$ captures correlated within-cycle noise.
+\section*{1. Model and Estimation}
+\texttt{cycle\_pca\_ref} implements the non-neural repeated-cycle empirical-Bayes model previously tested on weekly HQ sensors. It models each complete cycle $\bm{x}_{i,c} \in \mathbb{R}^{\mathtt{P}}$ ($\mathtt{P}=24$, $c=1,\dots,\mathtt{C}$) as a shared mean curve plus a $d$-dimensional ($d=4$) series-specific mixture of shared basis shapes:
+$$\bm{x}_{i,c} = \bm{\mu} + \mathbf{B}\bm{z}_i + \bm{\epsilon}_{i,c}, \qquad \bm{Z}_i \sim \mathcal{N}(\mathbf{0}, \bm{\Lambda}), \qquad \bm{E}_{i,c} \sim \mathcal{N}(\mathbf{0}, \mathbf{R}).$$
 
-\textbf{Empirical-Bayes basis estimation (seen \texttt{fit} cycles only).} Let $\bar{\bm{x}}_i = \frac{1}{\mathtt{C}}\sum_{c=1}^{\mathtt{C}}\bm{x}_{i,c}$ be series $i$'s mean training cycle and $\bm{\mu} = \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\bar{\bm{x}}_i$. Within-cycle departures estimate the shrunk noise covariance:
-$$\hat{\mathbf{R}}_{\text{emp}} = \frac{1}{\mathtt{N}_{\text{seen}}(\mathtt{C}-1)}\sum_{i,c}(\bm{x}_{i,c}-\bar{\bm{x}}_i)(\bm{x}_{i,c}-\bar{\bm{x}}_i)^{\intercal},$$
-$$\mathbf{R} = 0.85\,\hat{\mathbf{R}}_{\text{emp}} + 0.15\operatorname{diag}(\hat{\mathbf{R}}_{\text{emp}}) + 10^{-4}\mathbf{I}_{\mathtt{P}} = \mathbf{L}\mathbf{L}^{\intercal}.$$
-Applying SVD to the whitened series averages $\mathbf{L}^{-1}(\bar{\bm{x}}_i - \bm{\mu})$ yields leading right singular vectors $\mathbf{V}_d$ and sample eigenvalues $\{\tilde{\lambda}_j\}_{j=1}^{d}$. Mapping back gives $\mathbf{B} = \mathbf{L}\mathbf{V}_d$ and noise-corrected prior variances $\lambda_j = \max(\tilde{\lambda}_j - 1/\mathtt{C},\, 10^{-3})$.
+\begin{center}
+\begin{tikzpicture}[node distance=12pt]
+  \node[box] (cyc) {Complete cycles\\$\bm{x}_{i,1:\mathtt{C}} \in \mathbb{R}^{\mathtt{P}}$};
+  \node[box, above right=2pt and 16pt of cyc] (rcov) {Within-cycle residuals\\$\mathbf{R} = \mathbf{L}\mathbf{L}^{\intercal}$ (shrunk)};
+  \node[box, below right=2pt and 16pt of cyc] (avg) {Series cycle means\\$\bar{\bm{x}}_i - \bm{\mu}$};
+  \node[prior, right=78pt of cyc] (svd) {Whiten $\mathbf{L}^{-1}$ + SVD\\$\mathbf{B}=\mathbf{L}\mathbf{V}_d,\; \bm{\Lambda}$};
+  \node[outbox, right=16pt of svd] (cond) {Exact conditioning\\$(\bm{\mu}_{\bm{Z}_i}, \bm{\Sigma}_{\bm{Z}_i})$\\$\hat{y}_{i,t}=\mu_p+\mathbf{B}_{p,:}\bm{\mu}_{\bm{Z}_i}$};
+  \draw[arr] (cyc.east) |- (rcov.west);
+  \draw[arr] (cyc.east) |- (avg.west);
+  \draw[arr] (rcov.east) -| (svd.north);
+  \draw[arr] (avg.east) -| (svd.south);
+  \draw[arr] (svd) -- (cond);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Exact Gaussian conditioning and curve forecasting.} Given $\mathtt{C}_i$ complete pre-test cycles for a seen or unseen series $i$, the exact posterior is:
-$$\bm{\Sigma}_{\bm{Z}_i} = \big(\bm{\Lambda}^{-1} + \mathtt{C}_i \mathbf{B}^{\intercal}\mathbf{R}^{-1}\mathbf{B}\big)^{-1}, \qquad \bm{\mu}_{\bm{Z}_i} = \bm{\Sigma}_{\bm{Z}_i}\sum_{c=1}^{\mathtt{C}_i}\mathbf{B}^{\intercal}\mathbf{R}^{-1}(\bm{x}_{i,c}-\bm{\mu}).$$
-For a test target at phase $p = t \bmod \mathtt{P}$, the predictive distribution is $\hat{y}_{i,t} = \mu_p + \mathbf{B}_{p,:}\bm{\mu}_{\bm{Z}_i}$ with epistemic variance $\sigma^2_{\text{epi},i,t} = \mathbf{B}_{p,:}\bm{\Sigma}_{\bm{Z}_i}\mathbf{B}_{p,:}^{\intercal}$ and calibrated aleatoric variance $\hat{\sigma}^2_{\text{ale}}$ fitted on \texttt{cal}.
+\textbf{Whitened-PCA basis fit (seen \texttt{fit} cycles only).} Let $\bar{\bm{x}}_i = \frac{1}{\mathtt{C}}\sum_c \bm{x}_{i,c}$ and $\bm{\mu}=\frac{1}{\mathtt{N}_{\text{seen}}}\sum_i \bar{\bm{x}}_i$. Deviations around each series' mean cycle estimate the shrunk within-cycle noise covariance:
+$$\hat{\mathbf{R}}_{\text{emp}} = \frac{1}{\mathtt{N}_{\text{seen}}(\mathtt{C}-1)}\sum_{i,c}(\bm{x}_{i,c}-\bar{\bm{x}}_i)(\bm{x}_{i,c}-\bar{\bm{x}}_i)^{\intercal}, \qquad \mathbf{R} = 0.85\,\hat{\mathbf{R}}_{\text{emp}} + 0.15\operatorname{diag}(\hat{\mathbf{R}}_{\text{emp}}) + 10^{-4}\mathbf{I}_{\mathtt{P}} = \mathbf{L}\mathbf{L}^{\intercal}.$$
+Computing the SVD of whitened averages $\mathbf{L}^{-1}(\bar{\bm{x}}_i-\bm{\mu})$ yields leading right singular vectors $\mathbf{V}_d$ and eigenvalues $\{\tilde{\lambda}_j\}_{j=1}^{d}$. Mapping back gives $\mathbf{B}=\mathbf{L}\mathbf{V}_d$ and noise-corrected prior variances $\lambda_j = \max(\tilde{\lambda}_j - 1/\mathtt{C},\, 10^{-3})$.
 
-\section*{2. Empirical Contrast Across the Two Regimes}
-\textbf{Regime 1 (\texttt{periodic\_shape}):} Because the data strictly follow a 24-step cycle, \texttt{cycle\_pca\_ref} sets the analytical similarity ceiling: unseen Spearman $\rho=0.855$, unseen 1-NN $=98.8\%$, unseen subspace $R^2=0.922$, and effective rank $2.89$ (true $=3$). However, because it predicts only the static seasonal curve without autoregressive dynamics, its 1-step forecast error is substantially worse than every LSTM arm (unseen RMSE $0.384$, LL $-0.463$ vs.\ $0.341 / -0.346$ for \texttt{em\_eb\_seq}).
+\textbf{Exact conditioning and curve forecast.} For any seen or unseen series with $\mathtt{C}_i$ complete pre-test cycles:
+$$\bm{\Sigma}_{\bm{Z}_i} = \big(\bm{\Lambda}^{-1} + \mathtt{C}_i\mathbf{B}^{\intercal}\mathbf{R}^{-1}\mathbf{B}\big)^{-1}, \qquad \bm{\mu}_{\bm{Z}_i} = \bm{\Sigma}_{\bm{Z}_i}\sum_{c=1}^{\mathtt{C}_i}\mathbf{B}^{\intercal}\mathbf{R}^{-1}(\bm{x}_{i,c}-\bm{\mu}).$$
+At test phase $p = t \bmod \mathtt{P}$, the forecast is $\hat{y}_{i,t} = \mu_p + \mathbf{B}_{p,:}\bm{\mu}_{\bm{Z}_i}$ with $\sigma^2_{\text{epi},i,t} = \mathbf{B}_{p,:}\bm{\Sigma}_{\bm{Z}_i}\mathbf{B}_{p,:}^{\intercal}$ and calibrated $\hat{\sigma}^2_{\text{ale}}$ from \texttt{cal}.
 
-\textbf{Regime 2 (\texttt{dynamical\_response}):} Because series are non-periodic and driven by independent exogenous forcings $u_{i,t}$, calendar phase carries zero information. \texttt{cycle\_pca\_ref} collapses completely to random noise: seen $\rho=-0.002$, unseen $\rho=-0.015$, unseen 1-NN $=20.0\%$ (chance $=25\%$), unseen $R^2=-0.058$, and unseen RMSE $=1.119$ (worse than predicting zero).
+\section*{2. Regime Contrast}
+On \texttt{periodic\_shape}, \texttt{cycle\_pca\_ref} sets the similarity upper bound: unseen $\rho=0.855$, unseen 1-NN $=98.8\%$, unseen $R^2=0.922$, and effective rank $2.89$. Because it predicts a static curve without autoregressive dynamics, its 1-step forecasts lag every LSTM arm (unseen RMSE $0.384$, LL $-0.463$ vs.\ $0.341 / -0.346$ for \texttt{em\_eb\_seq}).
+
+On \texttt{dynamical\_response}, independent exogenous forcing removes calendar alignment. \texttt{cycle\_pca\_ref} drops to random noise: unseen $\rho=-0.015$, unseen 1-NN $=20.0\%$, unseen $R^2=-0.058$, and unseen RMSE $=1.119$. Static cycle embeddings excel on aligned seasonal shapes (especially paired with a residual LSTM), whereas neural EM/EKF/2-Stage embeddings are essential when similarity lives in temporal dynamics.
 
 """ + tbl + r"""
-\begin{figure*}[t]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{../figures/data_setup_dynamical.pdf}
-\vspace{-8pt}
-\caption{Why \texttt{cycle\_pca\_ref} fails on \texttt{dynamical\_response}: raw trajectories (left) share no fixed period, while latent clusters differ purely in impulse-response dynamics (right).}
-\end{figure*}
-
-\section*{3. Key Takeaway}
-\texttt{cycle\_pca\_ref} is near-optimal for discovering static periodic shape similarity (and previously excelled when paired with a residual LSTM on weekly HQ), but fails completely when similarity resides in temporal dynamics or exogenous response—precisely where neural EM/EKF/2-Stage cuTAGI embeddings shine.
+\includegraphics[width=0.76\linewidth]{../figures/data_setup_dynamical.pdf}
+\vspace{-6pt}
+\caption{Dynamical response setup (seed 11): raw trajectories (left) lack calendar alignment, while impulse responses (right) separate all four clusters.}
+\end{figure}
 \end{document}
 """
 
@@ -548,18 +580,15 @@ def compile_paper(stem: str, tex_content: str) -> int:
         )
         if res.returncode != 0:
             raise RuntimeError(f"pdflatex failed for {stem}:\n{res.stdout[-1500:]}\n{res.stderr}")
-    # Remove auxiliary clutter
     for ext in (".aux", ".log", ".out"):
         aux = PAPER_DIR / f"{stem}{ext}"
         if aux.exists():
             aux.unlink()
     info = subprocess.run(["pdfinfo", str(PAPER_DIR / f"{stem}.pdf")], capture_output=True, text=True, check=True)
-    pages = None
     for line in info.stdout.splitlines():
         if line.startswith("Pages:"):
-            pages = int(line.split(":")[1].strip())
-    assert pages is not None
-    return pages
+            return int(line.split(":")[1].strip())
+    raise RuntimeError(f"Could not read page count for {stem}.pdf")
 
 
 def main() -> None:
@@ -572,7 +601,7 @@ def main() -> None:
             all_ok = False
     if not all_ok:
         sys.exit("One or more papers exceeded the 2-page limit!")
-    print("All 8 LaTeX papers compiled cleanly within <= 2 pages.")
+    print("All 8 single-column LaTeX papers with TikZ diagrams compiled cleanly within <= 2 pages.")
 
 
 if __name__ == "__main__":

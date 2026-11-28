@@ -1,58 +1,79 @@
-\documentclass[9pt,twocolumn]{extarticle}
-\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
-\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\documentclass[9pt]{extarticle}
+\usepackage[margin=0.58in,top=0.48in,bottom=0.48in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor,tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
 \usepackage[hidelinks]{hyperref}
-\setlength{\columnsep}{0.20in}
-\setlength{\parskip}{2pt}
+\setlength{\parskip}{3pt}
 \setlength{\parindent}{0pt}
-\renewcommand{\arraystretch}{1.06}
+\renewcommand{\arraystretch}{1.05}
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{-5pt}{2pt}{\normalsize\bfseries}}
+\makeatother
+\tikzset{
+  box/.style={draw=black!75, rounded corners=2pt, fill=blue!5, inner sep=3.5pt,
+              font=\scriptsize, align=center, minimum height=18pt},
+  prior/.style={draw=teal!80!black, rounded corners=2pt, fill=teal!7, inner sep=3.5pt,
+                font=\scriptsize, align=center, minimum height=18pt},
+  warn/.style={draw=red!75!black, rounded corners=2pt, fill=red!6, inner sep=3.5pt,
+               font=\scriptsize, align=center, minimum height=18pt},
+  outbox/.style={draw=orange!80!black, rounded corners=2pt, fill=orange!8, inner sep=3.5pt,
+                 font=\scriptsize, align=center, minimum height=18pt},
+  arr/.style={-{Latex[length=4.5pt]}, semithick, draw=black!80},
+  darr/.style={-{Latex[length=4.5pt]}, semithick, dashed, draw=black!65},
+  lbl/.style={font=\tiny, fill=white, inner sep=1pt}
+}
 \newcommand{\titleblock}[2]{%
-  \twocolumn[%
-    \begin{center}
-      {\large\bfseries #1\par}\vspace{2pt}
-      {\small\color{black!70} #2\par}
-    \end{center}
-    \vspace{2pt}\hrule\vspace{5pt}
-  ]%
+  \begin{center}
+    {\large\bfseries #1\par}\vspace{2pt}
+    {\small\color{black!70} #2\par}
+  \end{center}
+  \vspace{1pt}\hrule\vspace{5pt}
 }
 \begin{document}
-\titleblock{Learning Per-Series Similarity Embeddings in cuTAGI LSTMs: Synthetic Benchmark Setup and Full 5-Seed Overview}{Two-regime CUDA evaluation (96 series, 4 clusters, 5 seeds, commits \texttt{2a1e9e4} \& \texttt{2d062e0})}
+\titleblock{Per-Series Similarity Embeddings in cuTAGI LSTMs: Benchmark Setup and 5-Seed Overview}{Two-regime CUDA suite (96 series, 4 clusters, 5 seeds, commits \texttt{2a1e9e4} and \texttt{2d062e0})}
 
-\section*{1. Experimental Setup and Latent Clusters}
-We evaluate whether direct Bayesian per-series embeddings $\bm{E}_i \in \mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$) inside a global 24-unit CUDA cuTAGI sequential LSTM recover ground-truth series similarity while improving calibrated probabilistic forecasts. Each synthetic panel contains $\mathtt{N}=96$ series ($\mathtt{N}_{\text{seen}}=64$ seen, $\mathtt{N}_{\text{unseen}}=32$ held-out unseen), evenly split across $\mathtt{K}_{\text{true}}=4$ latent clusters centered on the vertices of a regular 3D tetrahedron of radius $1.2$:
+\section*{1. Synthetic Benchmark and Latent Clusters}
+We test whether Bayesian per-series embeddings $\bm{E}_i \in \mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$) inside a 24-unit CUDA cuTAGI sequential LSTM recover true pairwise similarity while improving calibrated probabilistic forecasts. Each panel holds $\mathtt{N}=96$ series ($\mathtt{N}_{\text{seen}}=64$ seen, $\mathtt{N}_{\text{unseen}}=32$ unseen) drawn evenly from $\mathtt{K}_{\text{true}}=4$ latent clusters centered on a regular 3D tetrahedron of radius $1.2$:
 $$\check{\bm{z}}_i : \bm{Z}_i|c_i \sim \mathcal{N}(\bm{m}^{\text{true}}_{c_i},\, 0.35^2\mathbf{I}_3), \qquad c_i \in \{1,2,3,4\}.$$
-Overparameterizing $\mathtt{E}=8 > 3$ tests whether each method collapses the $5$ nuisance dimensions. Every series has length $\mathtt{T}=192$ (lookback $\mathtt{W}=16$, multi-step horizon $\mathtt{H}=6$), partitioned chronologically into \texttt{fit} $[0,108)$, \texttt{cal} $[108,132)$, \texttt{val} $[132,162)$, and \texttt{test} $[162,192)$. Unseen series are inferred strictly from \texttt{prefix} $[0,132)$ using the frozen LSTM and frozen prior. Per-series standardization uses only \texttt{fit} (seen) or \texttt{prefix} (unseen), preventing level/scale leakage.
+Setting $\mathtt{E}=8 > 3$ tests whether each method prunes the five nuisance dimensions. Each series spans $\mathtt{T}=192$ steps (lookback $\mathtt{W}=16$, multi-step horizon $\mathtt{H}=6$), split chronologically with zero leakage:
 
-\begin{figure}[h]
+\begin{center}
+\begin{tikzpicture}[node distance=4pt]
+  \node[box, fill=blue!12, minimum width=2.9cm] (fit) {\textbf{fit} $[0,108)$\\LSTM \& seen IDs};
+  \node[box, fill=teal!12, right=of fit, minimum width=1.8cm] (cal) {\textbf{cal} $[108,132)$\\noise $\hat{\sigma}^2_{\text{ale}}$};
+  \node[box, fill=orange!14, right=of cal, minimum width=2.0cm] (val) {\textbf{val} $[132,162)$\\selection};
+  \node[box, fill=red!12, right=of val, minimum width=2.0cm] (tst) {\textbf{test} $[162,192)$\\final score};
+  \node[prior, below=7pt of fit.south west, anchor=north west, minimum width=4.85cm] (pre) {\textbf{unseen prefix} $[0,132)$\\infer $\bm{E}_i$ (frozen LSTM \& prior)};
+  \node[box, fill=red!12, below=7pt of tst.south west, anchor=north west, minimum width=2.0cm] (utst) {\textbf{unseen test}\\$[162,192)$};
+  \draw[arr] (pre) -- node[lbl, above] {frozen $\bm{E}_i$} (utst);
+\end{tikzpicture}
+\end{center}
+
+Per-series standardization uses only \texttt{fit} (seen) or \texttt{prefix} (unseen), blocking level and scale leakage.
+
+\textbf{Regime 1: Periodic shape (\texttt{periodic\_shape}).} With period $\mathtt{P}=24$ and $\phi_t \equiv 2\pi t/\mathtt{P}$, each series follows a recurring harmonic curve plus AR(1) residuals:
+$$s_i(t) = \check{z}_{i,1}\sin\phi_t + \check{z}_{i,2}\cos\phi_t + 0.65\check{z}_{i,3}\sin(2\phi_t+0.7\check{z}_{i,1}) + 0.40\tanh\!\big(\check{z}_{i,2}\cos 2\phi_t - \check{z}_{i,3}\sin 3\phi_t\big),$$
+$$x_{i,t} = s_i(t)+\eta_{i,t}, \qquad \eta_{i,t}=0.55\eta_{i,t-1}+\varepsilon_{i,t}, \qquad \varepsilon_{i,t}\sim\mathcal{N}(0,\,0.25^2).$$
+The LSTM reads $[x_{i,\tau}, \sin\phi_\tau, \cos\phi_\tau, \bm{e}_i]$.
+
+\textbf{Regime 2: Dynamical response (\texttt{dynamical\_response}).} Each series $i$ receives an independent causal AR(1) forcing $u_{i,t}=0.85u_{i,t-1}+\nu_{i,t}$ driving a damped nonlinear oscillator with decay $r_i = 0.72+0.16\sigma(\check{z}_{i,1})$, frequency $\omega_i=0.45+0.35\sigma(\check{z}_{i,2})$, and gains $(\beta_i,\gamma_i)=(0.75\check{z}_{i,3},0.45\check{z}_{i,1})$:
+$$\bm{s}_{i,t} = r_i\mathbf{R}(\omega_i)\bm{s}_{i,t-1} + \begin{bmatrix}\beta_i u_{i,t-1}+\gamma_i\tanh(u_{i,t-1})\\ 0.35\check{z}_{i,2}u_{i,t-1}\end{bmatrix} + \bm{\zeta}_{i,t}, \qquad x_{i,t}=a_{i,t}+\varepsilon_{i,t}, \quad \sigma_\zeta=0.10, \quad \sigma_\varepsilon=0.20.$$
+The LSTM reads $[x_{i,\tau}, u_{i,\tau}, \Delta u_{i,\tau}, \bm{e}_i]$. Independent forcing leaves raw trajectories unaligned, so static calendar averages fail while dynamical models separate all four clusters.
+
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{../figures/data_setup_periodic.pdf}
-\vspace{-10pt}
-\caption{\textbf{Periodic shape regime (seed 11).} Left: 2D PCA of the 4 tetrahedral clusters ($\bullet$ seen, $\triangle$ unseen). Right: standardized 24-step curves $s_i(t)$ (bold cluster means, faint members).}
+\includegraphics[width=0.49\linewidth]{../figures/data_setup_periodic.pdf}\hfill
+\includegraphics[width=0.49\linewidth]{../figures/data_setup_dynamical.pdf}
+\vspace{-6pt}
+\caption{Data clusters (seed 11). Left pair (\texttt{periodic\_shape}): 2D PCA of true $\check{\bm{z}}$ ($\bullet$ seen, $\triangle$ unseen) and standardized 24-step curves per cluster. Right pair (\texttt{dynamical\_response}): unaligned trajectories $x_{i,t}$ and cluster unit-shock impulse responses $a_{i,t}$ (mean $\pm 1$ SD).}
 \end{figure}
 
-\textbf{Regime 1: Periodic seasonal shape (\texttt{periodic\_shape}).} With period $\mathtt{P}=24$ and $\phi_t \equiv 2\pi t/\mathtt{P}$,
-\begin{align*}
-s_i(t) &= \check{z}_{i,1}\sin\phi_t + \check{z}_{i,2}\cos\phi_t + 0.65\check{z}_{i,3}\sin(2\phi_t+0.7\check{z}_{i,1}) \\
-&\quad + 0.40\tanh\!\big(\check{z}_{i,2}\cos 2\phi_t - \check{z}_{i,3}\sin 3\phi_t\big),
-\end{align*}
-observed with correlated AR(1) residuals $x_{i,t} = s_i(t)+\eta_{i,t}$, $\eta_{i,t}=0.55\eta_{i,t-1}+\varepsilon_{i,t}$, $\varepsilon_{i,t}\sim\mathcal{N}(0,0.25^2)$. Inputs are $[x_{i,\tau},\sin\phi_\tau,\cos\phi_\tau,\bm{e}_i]$.
-
-\textbf{Regime 2: Dynamical exogenous-response (\texttt{dynamical\_response}).} Each series $i$ receives an \emph{independent} causal AR(1) forcing $u_{i,t}=0.85u_{i,t-1}+\nu_{i,t}$ driving a damped nonlinear oscillator with decay $r_i = 0.72+0.16\sigma(\check{z}_{i,1})$, frequency $\omega_i=0.45+0.35\sigma(\check{z}_{i,2})$, and forcing gains $(\beta_i,\gamma_i)=(0.75\check{z}_{i,3},0.45\check{z}_{i,1})$:
-$$\bm{s}_{i,t} = r_i\mathbf{R}(\omega_i)\bm{s}_{i,t-1} + \begin{bmatrix}\beta_i u_{i,t-1}+\gamma_i\tanh(u_{i,t-1})\\ 0.35\check{z}_{i,2}u_{i,t-1}\end{bmatrix} + \bm{\zeta}_{i,t},$$
-with $x_{i,t}=a_{i,t}+\varepsilon_{i,t}$, $\sigma_\zeta=0.10$, $\sigma_\varepsilon=0.20$. Inputs are $[x_{i,\tau},u_{i,\tau},\Delta u_{i,\tau},\bm{e}_i]$. Because forcing is independent across series, raw trajectories are unaligned and static profile PCA yields near-zero similarity; only dynamical models recover cluster identity.
-
-\begin{figure}[h]
+\section*{2. Main Results}
+\begin{table}[htbp]
 \centering
-\includegraphics[width=\linewidth]{../figures/data_setup_dynamical.pdf}
-\vspace{-10pt}
-\caption{\textbf{Dynamical response regime (seed 11).} Left: unaligned raw series $x_{i,t}$. Right: unit-shock impulse responses $a_{i,t}$ per cluster (mean $\pm 1$ SD), exposing distinct decay, frequency, and sign.}
-\end{figure}
-
-\begin{table*}[t]
-\centering
-\fontsize{6.8pt}{7.8pt}\selectfont
-\setlength{\tabcolsep}{2.6pt}
-\caption{All 13 arms across 5 seeds (mean $\pm$ SD, standardized 1-step scale). U-1NN: unseen 1-NN cluster accuracy; U-$R^2$: unseen linear subspace alignment; Rank: effective rank (true $=3$); U-RMSE/LL/CRPS: unseen test forecast metrics.}
+\fontsize{6.9pt}{7.9pt}\selectfont
+\setlength{\tabcolsep}{2.9pt}
+\caption{Five-seed results across all 13 arms (mean $\pm$ SD, standardized 1-step scale). U-1NN: unseen 1-NN cluster accuracy; U-$R^2$: unseen linear subspace alignment; Rank: effective rank (true $=3$); U-RMSE/LL/CRPS: unseen test forecast metrics.}
 \begin{tabular}{llcccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & U-RMSE & U-LL & U-CRPS \\
@@ -86,20 +107,14 @@ Dynamical & No ID & --- & --- & --- & --- & --- & $0.519\pm0.042$ & $-0.771\pm0.
  & Cycle PCA & $-0.002\pm0.021$ & $-0.015\pm0.032$ & $0.200\pm0.072$ & $-0.058\pm0.027$ & $3.33\pm0.22$ & $1.119\pm0.049$ & $-1.535\pm0.044$ & $0.632\pm0.028$ \\
 \bottomrule
 \end{tabular}
-\end{table*}
+\end{table}
 
-\section*{2. Summary of Findings}
-\begin{itemize}
-\setlength{\itemsep}{1pt}\setlength{\leftmargin}{10pt}
-\item \textbf{EKF+Laplace + EB (\texttt{em\_eb\_seq})} achieves the best unseen probabilistic forecasts on \emph{both} regimes (Periodic RMSE $0.341$, LL $-0.346$; Dynamical RMSE $0.433$, LL $-0.583$, CRPS $0.234$) while raising Dynamical unseen $R^2$ from $0.387$ (\texttt{online\_diag}) to $0.526$ and collapsing rank to $3.26$.
-\item \textbf{Two-Stage Multi-Step (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage})} maximizes neural similarity recovery (Periodic unseen $\rho$: $0.173\!\to\!0.290$, U-1NN: $57.5\%\!\to\!79.4\%$, U-$R^2$: $0.157\!\to\!0.299$; Dynamical unseen $\rho$: $0.697$, U-1NN: $86.3\%$, rank $3.01$) while matching or beating \texttt{online\_diag} on 1-step forecasts.
-\item \textbf{Variance consistency:} All 130 clean runs verified $\sigma^2_{\text{total}}=\sigma^2_{\text{epi}}+\sigma^2_{\text{ale}}$ to $<10^{-5}$ with calibrated empirical 68\%/95\% coverage.
-\end{itemize}
-
-\begin{figure}[h]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=\linewidth]{../figures/forecast_calibration.pdf}
-\vspace{-10pt}
-\caption{Unseen test RMSE vs.\ Gaussian log-likelihood (mean $\pm$ SD, 5 seeds). Top-left is optimal; \texttt{em\_eb\_seq} and \texttt{2-Stage} dominate both regimes.}
+\includegraphics[width=0.72\linewidth]{../figures/forecast_calibration.pdf}
+\vspace{-6pt}
+\caption{Unseen test RMSE vs.\ Gaussian log-likelihood (mean $\pm$ SD, 5 seeds). Top-left is best; \texttt{em\_eb\_seq} and \texttt{2-Stage} dominate both regimes.}
 \end{figure}
+
+\textbf{Summary.} Sequential EKF+Laplace with an Empirical-Bayes prior (\texttt{em\_eb\_seq}) achieves the lowest unseen RMSE and highest unseen log-likelihood on both regimes (Periodic $0.341/-0.346$; Dynamical $0.433/-0.583$), raises Dynamical unseen $R^2$ from $0.387$ to $0.526$, and compresses effective rank to $3.26$. Two-stage multi-step models (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage}) maximize neural similarity (Periodic unseen $\rho=0.290$, U-1NN $79.4\%$, U-$R^2=0.299$; Dynamical unseen $\rho=0.697$, U-1NN $86.3\%$, rank $3.01$) while matching or beating \texttt{online\_diag} on 1-step forecasts. Every run satisfies $\sigma^2_{\text{total}}=\sigma^2_{\text{epi}}+\sigma^2_{\text{ale}}$ within $10^{-5}$.
 \end{document}

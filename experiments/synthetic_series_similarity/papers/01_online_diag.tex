@@ -1,49 +1,78 @@
-\documentclass[9pt,twocolumn]{extarticle}
-\usepackage[margin=0.50in,top=0.50in,bottom=0.50in]{geometry}
-\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor}
+\documentclass[9pt]{extarticle}
+\usepackage[margin=0.58in,top=0.48in,bottom=0.48in]{geometry}
+\usepackage{amsmath,amssymb,bm,booktabs,graphicx,microtype,xcolor,tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
 \usepackage[hidelinks]{hyperref}
-\setlength{\columnsep}{0.20in}
-\setlength{\parskip}{2pt}
+\setlength{\parskip}{3pt}
 \setlength{\parindent}{0pt}
-\renewcommand{\arraystretch}{1.06}
+\renewcommand{\arraystretch}{1.05}
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{-5pt}{2pt}{\normalsize\bfseries}}
+\makeatother
+\tikzset{
+  box/.style={draw=black!75, rounded corners=2pt, fill=blue!5, inner sep=3.5pt,
+              font=\scriptsize, align=center, minimum height=18pt},
+  prior/.style={draw=teal!80!black, rounded corners=2pt, fill=teal!7, inner sep=3.5pt,
+                font=\scriptsize, align=center, minimum height=18pt},
+  warn/.style={draw=red!75!black, rounded corners=2pt, fill=red!6, inner sep=3.5pt,
+               font=\scriptsize, align=center, minimum height=18pt},
+  outbox/.style={draw=orange!80!black, rounded corners=2pt, fill=orange!8, inner sep=3.5pt,
+                 font=\scriptsize, align=center, minimum height=18pt},
+  arr/.style={-{Latex[length=4.5pt]}, semithick, draw=black!80},
+  darr/.style={-{Latex[length=4.5pt]}, semithick, dashed, draw=black!65},
+  lbl/.style={font=\tiny, fill=white, inner sep=1pt}
+}
 \newcommand{\titleblock}[2]{%
-  \twocolumn[%
-    \begin{center}
-      {\large\bfseries #1\par}\vspace{2pt}
-      {\small\color{black!70} #2\par}
-    \end{center}
-    \vspace{2pt}\hrule\vspace{5pt}
-  ]%
+  \begin{center}
+    {\large\bfseries #1\par}\vspace{2pt}
+    {\small\color{black!70} #2\par}
+  \end{center}
+  \vspace{1pt}\hrule\vspace{5pt}
 }
 \begin{document}
-\titleblock{Method 1: Online Diagonal TAGI Input Embeddings (\texttt{online\_diag})}{Tied multi-step sensitivity linearization and natural-parameter message fusion}
+\titleblock{Method 1: Online Diagonal TAGI Embeddings (\texttt{online\_diag})}{Tied multi-step input sensitivity and natural-parameter message fusion}
 
-\section*{1. Mathematical Formulation}
-Each time series $i \in \{1,\dots,\mathtt{N}\}$ is assigned a diagonal Gaussian embedding $\bm{E}_i \sim \mathcal{N}(\bm{\mu}_{\bm{E}_i}, \operatorname{diag}(\bm{v}_{\bm{E}_i}))$ in $\mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$), initialized from a shared zero-mean isotropic prior $\bm{\mu}_{\bm{E}_i}^{(0)} = \mathbf{0}$ and $\bm{v}_{\bm{E}_i}^{(0)} = \sigma_0^2\mathbf{1}_{\mathtt{E}}$ ($\sigma_0^2 = 0.1$).
+\section*{1. Model and Update Equations}
+Each series $i$ holds a diagonal Gaussian embedding $\bm{E}_i \sim \mathcal{N}(\bm{\mu}_{\bm{E}_i}, \operatorname{diag}(\bm{v}_{\bm{E}_i}))$ in $\mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$), initialized at $(\mathbf{0}, 0.1\mathbf{I}_{\mathtt{E}})$. The LSTM appends the same vector $\bm{E}_i$ to every step $\tau \in \{1,\dots,\mathtt{W}\}$ of a causal window.
 
-\textbf{Tied input sensitivity forward pass.} For a causal window ending at $t$ with lookback $\mathtt{W}=16$, the same vector $\bm{E}_i$ is concatenated at every step $\tau \in \{1,\dots,\mathtt{W}\}$. Treating the $\mathtt{W}$ copies as independent would drop cross-step covariance terms. Instead, cuTAGI evaluates the network conditioned on $\bm{\mu}_{\bm{E}_i}$ (zero input variance on embedding slots) to obtain mean $\hat{y}_{i,t}$ and weight-induced variance $v^{\text{net}}_{i,t}$, then computes the exact tied Jacobian via \texttt{Sequential.input\_sensitivity(0)}:
-$$\bm{g}_{i,t} \equiv \sum_{\tau=1}^{\mathtt{W}} \frac{\partial f(\bm{x}_{i,t},\bm{e}_i)}{\partial \bm{e}_{i,\tau}}\Bigg|_{\bm{e}_i=\bm{\mu}_{\bm{E}_i}} \in \mathbb{R}^{\mathtt{E}}.$$
-The cross-covariance between $\bm{E}_i$ and the scalar output preactivation is $\bm{c}_{i,t} = \bm{v}_{\bm{E}_i} \odot \bm{g}_{i,t}$, adding $\bm{g}_{i,t}^{\intercal}\bm{c}_{i,t}$ to the predictive variance via \texttt{add\_output\_variance}:
-$$v^{\text{pred}}_{i,t} = v^{\text{net}}_{i,t} + \sum_{d=1}^{\mathtt{E}} g_{i,t,d}^2 v_{\bm{E}_i,d}.$$
+\begin{center}
+\begin{tikzpicture}[node distance=14pt]
+  \node[prior] (tab) {Diagonal Table\\$(\bm{\mu}_{\bm{E}_i}, \bm{v}_{\bm{E}_i})$};
+  \node[box, right=of tab] (rep) {Repeat $\bm{E}_i$\\over $\mathtt{W}$ steps};
+  \node[box, right=of rep] (lstm) {cuTAGI LSTM\\weights $\bm{\Theta}$};
+  \node[box, right=of lstm] (sens) {Sum Jacobians\\$\bm{g}_{i,t}=\sum_\tau \partial f/\partial \bm{e}_\tau$};
+  \node[outbox, right=of sens] (upd) {\texttt{OutputUpdater}\\$(\delta\mu_y,\delta v_y)$};
+  \node[warn, below=14pt of sens] (fuse) {Natural-param fusion\\$\sum_t(\Delta\tau_{i,t}, \Delta\eta_{i,t})$};
+  \draw[arr] (tab) -- (rep);
+  \draw[arr] (rep) -- (lstm);
+  \draw[arr] (lstm) -- (sens);
+  \draw[arr] (sens) -- (upd);
+  \draw[arr] (upd) |- (fuse);
+  \draw[arr] (fuse) -| node[lbl, pos=0.25, below] {update IDs online} (tab);
+  \draw[darr] (upd.south) -- ++(0,-4pt) -| node[lbl, pos=0.25, above] {co-update $\bm{\Theta}$ (coordinate drift)} (lstm.south);
+\end{tikzpicture}
+\end{center}
 
-\textbf{Diagonal Kalman projection and natural-parameter fusion.} Given observation $y_{i,t}$ and observation noise $\sigma^2_{\text{obs}}$, cuTAGI's \texttt{OutputUpdater} returns output innovation messages $(\delta\mu_{y}, \delta v_{y})$ where $\delta\mu_y = (y_{i,t}-\hat{y}_{i,t})/(v^{\text{pred}}_{i,t}+\sigma^2_{\text{obs}})$ and $\delta v_y = -1/(v^{\text{pred}}_{i,t}+\sigma^2_{\text{obs}})$. Projecting back to $\bm{E}_i$ gives per-observation moment changes:
-$$\Delta\mu_{i,t,d} = c_{i,t,d}\,\delta\mu_y, \qquad \Delta v_{i,t,d} = c_{i,t,d}^2\,\delta v_y.$$
-When series $i$ appears multiple times in a minibatch, \texttt{EmbeddingLayer.update} converts each observation's posterior variance $v^{+}_{i,t,d} = \max(v_{\bm{E}_i,d} + \Delta v_{i,t,d}, 10^{-6})$ into an exact diagonal Gaussian likelihood message in natural parameters:
-$$\Delta\tau_{i,t,d} = \frac{v_{\bm{E}_i,d} - v^{+}_{i,t,d}}{v_{\bm{E}_i,d}\,v^{+}_{i,t,d}}, \qquad \Delta\eta_{i,t,d} = \frac{\Delta\mu_{i,t,d}}{v^{+}_{i,t,d}} + \mu_{\bm{E}_i,d}\,\Delta\tau_{i,t,d}.$$
-Summing $(\Delta\tau, \Delta\eta)$ over all occurrences of ID $i$ in the batch yields the fused posterior precision $\tau^{+}_{i,d} = v_{\bm{E}_i,d}^{-1} + \sum_t \Delta\tau_{i,t,d}$ and updated mean $\mu^{+}_{i,d} = \mu_{\bm{E}_i,d} + (\tau^{+}_{i,d})^{-1}(\sum_t \Delta\eta_{i,t,d} - \mu_{\bm{E}_i,d}\sum_t \Delta\tau_{i,t,d})$.
+\textbf{Tied sensitivity forward pass.} Treating the $\mathtt{W}$ copies of $\bm{E}_i$ as independent omits cross-step covariance. Instead, cuTAGI runs a conditional pass at $(\bm{\mu}_{\bm{E}_i}, \mathbf{0})$ to obtain mean $\hat{y}_{i,t}$ and weight variance $v^{\text{net}}_{i,t}$, then sums input sensitivities across the window via \texttt{input\_sensitivity(0)}:
+$$\bm{g}_{i,t} \equiv \sum_{\tau=1}^{\mathtt{W}} \frac{\partial f(\bm{x}_{i,t},\bm{e}_i)}{\partial \bm{e}_{i,\tau}}\Bigg|_{\bm{e}_i=\bm{\mu}_{\bm{E}_i}}, \qquad \bm{c}_{i,t} = \bm{v}_{\bm{E}_i}\odot\bm{g}_{i,t}, \qquad v^{\text{pred}}_{i,t} = v^{\text{net}}_{i,t} + \bm{g}_{i,t}^{\intercal}\bm{c}_{i,t}.$$
 
-\textbf{Training, calibration, and unseen inference.} LSTM weights $\bm{\Theta}$ and seen embeddings co-adapt jointly over 5 epochs ($\sigma^2_{\text{obs}}=0.25$); validation RMSE selects the checkpoint, and aleatoric noise $\hat{\sigma}^2_{\text{ale}}$ is calibrated by marginal Gaussian NLL on \texttt{cal}. For unseen series, $\bm{\Theta}$ is frozen and a fresh table $(\mathbf{0}, 0.1\mathbf{I})$ is updated chronologically across all \texttt{prefix} origins.
+\textbf{Natural-parameter likelihood fusion.} Given observation $y_{i,t}$ and training noise $\sigma^2_{\text{obs}}=0.25$, \texttt{OutputUpdater} computes $\delta\mu_y = (y_{i,t}-\hat{y}_{i,t})/(v^{\text{pred}}_{i,t}+\sigma^2_{\text{obs}})$ and $\delta v_y = -1/(v^{\text{pred}}_{i,t}+\sigma^2_{\text{obs}})$. Projecting to $\bm{E}_i$ gives $\Delta\mu_{i,t,d} = c_{i,t,d}\,\delta\mu_y$ and $\Delta v_{i,t,d} = c_{i,t,d}^2\,\delta v_y$. With $v^{+}_{i,t,d}=\max(v_{\bm{E}_i,d}+\Delta v_{i,t,d}, 10^{-6})$, \texttt{EmbeddingLayer} converts each observation into an additive natural-parameter message:
+$$\Delta\tau_{i,t,d} = \frac{v_{\bm{E}_i,d}-v^{+}_{i,t,d}}{v_{\bm{E}_i,d}\,v^{+}_{i,t,d}}, \qquad \Delta\eta_{i,t,d} = \frac{\Delta\mu_{i,t,d}}{v^{+}_{i,t,d}} + \mu_{\bm{E}_i,d}\,\Delta\tau_{i,t,d}.$$
+Summing $(\Delta\tau, \Delta\eta)$ over all occurrences of ID $i$ in the minibatch produces the fused posterior:
+$$\tau^{+}_{i,d} = v_{\bm{E}_i,d}^{-1} + \sum_t \Delta\tau_{i,t,d}, \qquad \mu^{+}_{i,d} = \mu_{\bm{E}_i,d} + (\tau^{+}_{i,d})^{-1}\!\left(\sum_t \Delta\eta_{i,t,d} - \mu_{\bm{E}_i,d}\sum_t \Delta\tau_{i,t,d}\right).$$
 
-\section*{2. Strengths, Limitations, and Results}
-\textbf{Strengths:} Sequential per-observation updates re-linearize the LSTM $\sim 110$ times along an unseen prefix, allowing \texttt{online\_diag} to track nonlinear dynamics smoothly on \texttt{dynamical\_response} (unseen RMSE $0.441$ vs.\ $0.519$ for \texttt{no\_id}).
+\textbf{Training and inference.} LSTM weights and seen embeddings update together for 5 epochs on \texttt{fit}; \texttt{val} RMSE selects the checkpoint, and \texttt{cal} marginal NLL calibrates $\hat{\sigma}^2_{\text{ale}}$. For unseen series, the frozen LSTM updates a fresh prior table chronologically over \texttt{prefix}.
 
-\textbf{Limitations:} (1) \emph{Coordinate-system drift:} co-adapting $\bm{\Theta}$ and $\bm{E}_i$ causes early and late batches to see different Jacobians $\bm{g}_{i,t}$, hurting similarity alignment (Periodic unseen $\rho=0.173$, $R^2=0.157$). (2) \emph{Diagonal covariance \& unshrunk prior:} ignoring cross-coordinate couplings in $\mathbf{G}_i^{\intercal}\mathbf{R}_i^{-1}\mathbf{G}_i$ and keeping isotropic prior variance leaves redundant dimensions active (Periodic rank $5.66$ vs.\ true $3$). (3) \emph{Multi-epoch double counting:} reusing observations across 5 epochs shrinks diagonal variances over-aggressively on seen series.
+\section*{2. Results and Diagnosis}
+\texttt{online\_diag} beats \texttt{no\_id} on both regimes. On \texttt{dynamical\_response}, it cuts unseen RMSE by $15\%$ ($0.519 \to 0.441$) and recovers $\rho=0.652$ where static \texttt{cycle\_pca\_ref} scores $-0.015$. Stepping chronologically through $\sim 110$ unseen prefix windows re-linearizes the LSTM at every observation, keeping nonlinear tracking accurate.
 
-\begin{table*}[t]
+Three weaknesses cap its representation quality. First, updating weights and IDs together shifts the Jacobian $\bm{g}_{i,t}$ mid-epoch, pushing similar series into inconsistent directions (Periodic unseen $\rho=0.173$, U-$R^2=0.157$). Second, diagonal updates drop off-diagonal couplings in $\mathbf{G}_i^{\intercal}\mathbf{R}_i^{-1}\mathbf{G}_i$. Third, an isotropic prior leaves nuisance axes active (Periodic rank $5.66$ vs.\ true $3$).
+
+\begin{table}[htbp]
 \centering
 \scriptsize
 \setlength{\tabcolsep}{3.2pt}
-\caption{5-seed comparison of Online Diagonal TAGI against No-ID control and upgraded EM arms.}
+\caption{Online Diagonal TAGI vs.\ No-ID control and upgraded EM arms (mean $\pm$ SD, 5 seeds).}
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -59,15 +88,12 @@ Dynamical & No ID & --- & --- & --- & --- & --- & $0.508\pm0.031$ & $0.519\pm0.0
  & 2-Stage EB & $0.669\pm0.036$ & $0.697\pm0.044$ & $0.856\pm0.068$ & $0.515\pm0.103$ & $3.39\pm0.54$ & $0.444\pm0.030$ & $0.438\pm0.039$ & $-0.599\pm0.089$ & $0.239\pm0.019$ \\
 \bottomrule
 \end{tabular}
-\end{table*}
+\end{table}
 
-\begin{figure*}[t]
+\begin{figure}[htbp]
 \centering
-\includegraphics[width=0.92\linewidth]{../figures/similarity_comparison.pdf}
-\vspace{-8pt}
-\caption{Pairwise similarity Spearman $\rho$ across all ID methods (5-seed mean $\pm$ SD). \texttt{online\_diag} forms the neural baseline.}
-\end{figure*}
-
-\section*{3. Key Takeaway}
-\texttt{online\_diag} proves that tied cuTAGI embeddings substantially outperform \texttt{no\_id} on both regimes (cutting Dynamical unseen RMSE by $15\%$ and recovering $\rho=0.652$ where static \texttt{cycle\_pca\_ref} gets $-0.015$). However, coordinate drift and isotropic diagonal updates leave large headroom in both periodic similarity ($0.173 \to 0.302$) and dynamical subspace $R^2$ ($0.387 \to 0.586$).
+\includegraphics[width=0.78\linewidth]{../figures/similarity_comparison.pdf}
+\vspace{-6pt}
+\caption{Pairwise similarity Spearman $\rho$ across all ID methods (mean $\pm$ SD, 5 seeds).}
+\end{figure}
 \end{document}
