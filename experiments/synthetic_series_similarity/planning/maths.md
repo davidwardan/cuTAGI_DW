@@ -1,26 +1,106 @@
-# synthetic_series_similarity: mathematical basis
+# Synthetic Series Similarity: Mathematical Basis
 
-## Model and notation
+This document follows the house probabilistic machine learning notation: italic lowercase for deterministic scalars ($x$), bold italic lowercase for deterministic vectors ($\bm{x}$), italic uppercase for scalar random variables ($X$), bold italic uppercase for random vectors/matrices ($\bm{X}$), bold upright uppercase for deterministic matrices ($\mathbf{A}$), typewriter uppercase for counts ($\mathtt{N}, \mathtt{T}, \mathtt{W}, \mathtt{H}, \mathtt{E}, \mathtt{K}$), transpose $^{\intercal}$, natural logarithm $\ln$, and semicolon syntax $\mathcal{N}(\bm{y};\bm{\mu},\bm{\Sigma})$ for Gaussian densities.
 
+---
 
-## Key equations and derivations
+## 1. Synthetic Generative Models
 
+Each panel contains $\mathtt{N} = \mathtt{N}_{\text{seen}} + \mathtt{N}_{\text{unseen}}$ series. Every series $i \in \{1,\dots,\mathtt{N}\}$ is assigned a cluster index $c_i \in \{1,\dots,\mathtt{K}_{\text{true}}\}$ ($\mathtt{K}_{\text{true}}=4$, balanced across clusters) and a ground-truth latent coordinate
+$$\check{\bm{z}}_i : \bm{Z}_i|c_i \sim \mathcal{N}\big(\bm{m}^{\text{true}}_{c_i},\, \sigma_z^2 \mathbf{I}_3\big), \qquad \sigma_z = 0.35,$$
+where $\{\bm{m}^{\text{true}}_1, \dots, \bm{m}^{\text{true}}_4\} \subset \mathbb{R}^3$ are the vertices of a regular tetrahedron of radius $1.2$.
 
-## Assumptions and approximations
+### Regime 1: Periodic Seasonal Shape (`periodic_shape`)
+With period $\mathtt{P}=24$ and phase $\phi_t \equiv 2\pi t / \mathtt{P}$, the series-specific recurring curve is
+$$s_i(t) = \check{z}_{i,1}\sin(\phi_t) + \check{z}_{i,2}\cos(\phi_t) + 0.65\,\check{z}_{i,3}\sin(2\phi_t + 0.7\,\check{z}_{i,1}) + 0.40\,\tanh\!\big(\check{z}_{i,2}\cos(2\phi_t) - \check{z}_{i,3}\sin(3\phi_t)\big).$$
+Observed values follow a correlated autoregressive residual process:
+$$x_{i,t} = s_i(t) + \eta_{i,t}, \qquad \eta_{i,t} = 0.55\,\eta_{i,t-1} + \varepsilon_{i,t}, \qquad \varepsilon_{i,t} : E_{i,t} \sim \mathcal{N}(0,\, 0.25^2).$$
 
+### Regime 2: Dynamical Exogenous-Response (`dynamical_response`)
+A shared causal exogenous forcing follows $u_t = 0.85\,u_{t-1} + \nu_t$ with $\nu_t : V_t \sim \mathcal{N}(0,\, 0.52^2)$ (unit stationary variance). Each series has a 2D latent dynamical state $\bm{s}_{i,t} = [a_{i,t}\; b_{i,t}]^{\intercal}$ with series-specific decay, oscillation frequency, and nonlinear input response:
+$$r_i = 0.72 + 0.16\,\sigma(\check{z}_{i,1}), \qquad \omega_i = 0.45 + 0.35\,\sigma(\check{z}_{i,2}), \qquad \beta_i = 0.75\,\check{z}_{i,3}, \qquad \gamma_i = 0.45\,\check{z}_{i,1},$$
+evolving causally from the previous step's forcing $u_{t-1}$:
+$$\bm{s}_{i,t} = r_i \begin{bmatrix}\cos\omega_i & -\sin\omega_i \\ \sin\omega_i & \cos\omega_i\end{bmatrix} \bm{s}_{i,t-1} + \begin{bmatrix}\beta_i u_{t-1} + \gamma_i \tanh(u_{t-1}) \\ 0.35\,\check{z}_{i,2}\,u_{t-1}\end{bmatrix} + \bm{\zeta}_{i,t}, \qquad \bm{\zeta}_{i,t} : \bm{Z}^{\text{proc}}_{i,t} \sim \mathcal{N}(\mathbf{0},\, 0.10^2\mathbf{I}_2),$$
+$$x_{i,t} = a_{i,t} + \varepsilon_{i,t}, \qquad \varepsilon_{i,t} : E_{i,t} \sim \mathcal{N}(0,\, 0.20^2).$$
 
-## Metrics
-For a Gaussian prediction $\mathcal{N}(\mu, \sigma^2)$ and observation $y$:
+---
 
-$$\mathrm{RMSE} = \sqrt{\frac{1}{N}\sum_{i=1}^{N} (y_i - \mu_i)^2}$$
+## 2. Tied Bayesian Input Embedding in a cuTAGI LSTM
 
-$$\log p(y_i) = -\tfrac{1}{2}\log(2\pi\sigma_i^2) - \frac{(y_i-\mu_i)^2}{2\sigma_i^2}$$
+Each series $i$ has a time-invariant Gaussian embedding $\bm{E}_i \sim \mathcal{N}(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ with $\bm{E}_i \in \mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$). For a window ending at $t$ with lookback $\mathtt{W}=16$, the same vector $\bm{E}_i$ is appended to the covariates at every step $\tau \in \{t-\mathtt{W}+1,\dots,t\}$. Let the cuTAGI sequential LSTM with random weights $\bm{\Theta}$ output $\mathtt{H} \in \{1, 6\}$ direct horizon predictions $\hat{\bm{y}}_{i,t} = [f_1(\bm{x}_{i,t}, \bm{e}_i)\; \cdots\; f_{\mathtt{H}}(\bm{x}_{i,t}, \bm{e}_i)]^{\intercal}$ with conditional weight-induced predictive variance vector $\bm{v}^{\text{net}}_{i,t} \in \mathbb{R}^{\mathtt{H}}_{>0}$.
 
-$$\mathrm{CRPS}_i = \sigma_i\left[z_i\,(2\Phi(z_i)-1) + 2\varphi(z_i) - \tfrac{1}{\sqrt{\pi}}\right], \quad z_i = \frac{y_i-\mu_i}{\sigma_i}$$
+Linearizing each output $h \in \{1,\dots,\mathtt{H}\}$ around the current embedding mean $\bm{m}_i$ via cuTAGI's native backward sensitivity gives the tied sensitivity row
+$$\bm{g}_{i,t,h} \equiv \sum_{\tau=1}^{\mathtt{W}} \frac{\partial f_h(\bm{x}_{i,t}, \bm{e}_i)}{\partial \bm{e}_{i,\tau}}\Bigg|_{\bm{e}_i = \bm{m}_i} \in \mathbb{R}^{\mathtt{E}},$$
+collected into $\mathbf{G}_{i,t} \in \mathbb{R}^{\mathtt{H}\times\mathtt{E}}$. Conditioned on $\bm{m}_i$, the linearized observation model for target $\bm{y}_{i,t} \equiv [x_{i,t+1}\;\cdots\;x_{i,t+\mathtt{H}}]^{\intercal}$ is
+$$\bm{y}_{i,t} - \hat{\bm{y}}_{i,t}(\bm{m}_i) + \mathbf{G}_{i,t}\bm{m}_i \approx \mathbf{G}_{i,t}\bm{E}_i + \bm{\epsilon}_{i,t}, \qquad \bm{\epsilon}_{i,t} : \bm{E}^{\text{obs}}_{i,t} \sim \mathcal{N}\!\big(\mathbf{0},\, \mathbf{R}_{i,t}\big),$$
+where $\mathbf{R}_{i,t} \equiv \operatorname{diag}(\bm{v}^{\text{net}}_{i,t} + \sigma^2_{\text{ale}}\mathbf{1}_{\mathtt{H}})$ and $\sigma^2_{\text{ale}} > 0$ is the calibrated scalar observation noise variance (or per-horizon $\sigma^2_{\text{ale},h}$ for multi-step outputs).
 
-Scale on which metrics are computed: (normalized / original)
+---
 
-## Uncertainty components
-- Epistemic $\sigma^2_{\text{epi}}$: 
-- Aleatoric $\sigma^2_{\text{ale}}$: 
-- Consistency: $\sigma^2_{\text{total}} = \sigma^2_{\text{epi}} + \sigma^2_{\text{ale}}$
+## 3. Exact Full-Covariance E-Step, Empirical-Bayes Prior, and Hierarchical GMM Prior
+
+For any frozen LSTM checkpoint, define the linearized pseudo-observation $\tilde{\bm{y}}_{i,t} \equiv \bm{y}_{i,t} - \hat{\bm{y}}_{i,t}(\bm{m}_i) + \mathbf{G}_{i,t}\bm{m}_i$. Accumulating all training (or prefix) windows $t \in \mathcal{T}_i$ for series $i$ produces sufficient Gaussian likelihood natural parameters:
+$$\bm{\Lambda}_i \equiv \sum_{t\in\mathcal{T}_i} \mathbf{G}_{i,t}^{\intercal}\mathbf{R}_{i,t}^{-1}\mathbf{G}_{i,t} \in \mathbb{R}^{\mathtt{E}\times\mathtt{E}}, \qquad \bm{\eta}_i \equiv \sum_{t\in\mathcal{T}_i} \mathbf{G}_{i,t}^{\intercal}\mathbf{R}_{i,t}^{-1}\tilde{\bm{y}}_{i,t} \in \mathbb{R}^{\mathtt{E}}, \qquad q_i \equiv \sum_{t\in\mathcal{T}_i} \tilde{\bm{y}}_{i,t}^{\intercal}\mathbf{R}_{i,t}^{-1}\tilde{\bm{y}}_{i,t}.$$
+Here $\bm{\Lambda}_i \succeq \mathbf{0}$ is the Fisher information contributed by series $i$'s observations in the *fixed* coordinate system of the current LSTM.
+
+### 3.1 Unimodal Prior & Alternating EM (`em_full`, `em_eb`, `em_eb_ms`)
+Under a shared prior $\bm{E}_i \sim \mathcal{N}(\bm{\mu}_0, \bm{\Sigma}_0)$ (with $\bm{\mu}_0 = \mathbf{0}$), the exact linearized posterior for series $i$ is
+$$\bm{\Sigma}_{\bm{E}_i} = \big(\bm{\Sigma}_0^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{\bm{E}_i} = \bm{\Sigma}_{\bm{E}_i}\big(\bm{\Sigma}_0^{-1}\bm{\mu}_0 + \bm{\eta}_i\big).$$
+Re-inferring all series from the shared prior at each EM round eliminates coordinate-system drift. In the **Empirical-Bayes (rotation-invariant ARD) M-step**, the shared prior covariance is updated from the seen-series posteriors:
+$$\bm{\Sigma}_0 \leftarrow \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\Big(\bm{\mu}_{\bm{E}_i}\bm{\mu}_{\bm{E}_i}^{\intercal} + \bm{\Sigma}_{\bm{E}_i}\Big) + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \qquad \epsilon_{\text{floor}} = 10^{-4}.$$
+Eigenvalues of $\bm{\Sigma}_0$ along directions with weak likelihood evidence $\bm{\Lambda}_i$ contract smoothly toward $\epsilon_{\text{floor}}$, suppressing nuisance dimensions regardless of how the LSTM weights rotate the input space.
+
+In the **LSTM M-step**, the cuTAGI network weights $\bm{\Theta}$ are updated for one epoch using the updated posteriors $(\bm{\mu}_{\bm{E}_i}, \operatorname{diag}(\bm{\Sigma}_{\bm{E}_i}))$ fed through `forecast_with_embeddings` (holding the embeddings fixed during the weight pass). Observation variance $\sigma^2_{\text{ale},h}$ is calibrated on the disjoint `cal` split by minimizing the Gaussian marginal negative log-likelihood integrating out $\bm{\Sigma}_{\bm{E}_i}$:
+$$\sigma^2_{\text{ale},h}{}^{*} = \operatorname*{arg\,min}_{\sigma^2 > 0} \frac{1}{2}\sum_{i,t \in \mathcal{D}_{\text{cal}}} \left[\ln\!\big(2\pi s_{i,t,h}^2\big) + \frac{\big(y_{i,t,h} - \hat{y}_{i,t,h}(\bm{\mu}_{\bm{E}_i})\big)^2}{s_{i,t,h}^2}\right], \qquad s_{i,t,h}^2 \equiv v^{\text{net}}_{i,t,h} + \bm{g}_{i,t,h}^{\intercal}\bm{\Sigma}_{\bm{E}_i}\bm{g}_{i,t,h} + \sigma^2.$$
+
+### 3.2 Hierarchical Gaussian Mixture Prior (`em_gmm_ms`)
+Let the shared prior over embeddings be a $\mathtt{K}$-component Gaussian Mixture:
+$$f(\bm{e}_i) = \sum_{k=1}^{\mathtt{K}} \pi_k\,\mathcal{N}(\bm{e}_i;\, \bm{m}_k,\, \mathbf{C}_k), \qquad \sum_{k=1}^{\mathtt{K}} \pi_k = 1, \quad \pi_k > 0.$$
+Given series $i$'s sufficient statistics $(\bm{\Lambda}_i, \bm{\eta}_i, q_i)$, the conditional posterior given component $k$ is Gaussian:
+$$\bm{\Sigma}_{i|k} = \big(\mathbf{C}_k^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{i|k} = \bm{\Sigma}_{i|k}\big(\mathbf{C}_k^{-1}\bm{m}_k + \bm{\eta}_i\big),$$
+and the component log marginal evidence (up to an additive constant independent of $k$) is exact in closed form:
+$$\ln \mathcal{L}_{i,k} = \frac{1}{2}\Big[\ln|\bm{\Sigma}_{i|k}| - \ln|\mathbf{C}_k| + \bm{\mu}_{i|k}^{\intercal}\bm{\Sigma}_{i|k}^{-1}\bm{\mu}_{i|k} - \bm{m}_k^{\intercal}\mathbf{C}_k^{-1}\bm{m}_k\Big] + \text{const}_i.$$
+The exact posterior responsibility of component $k$ for series $i$ is
+$$\gamma_{i,k} = \frac{\pi_k \exp(\ln \mathcal{L}_{i,k})}{\sum_{j=1}^{\mathtt{K}} \pi_j \exp(\ln \mathcal{L}_{i,j})}.$$
+Collapsing the Gaussian mixture posterior via exact moment matching yields a single Gaussian posterior per series for feeding into the cuTAGI LSTM:
+$$\bm{\mu}_{\bm{E}_i} = \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\bm{\mu}_{i|k}, \qquad \bm{\Sigma}_{\bm{E}_i} = \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\Big(\bm{\Sigma}_{i|k} + (\bm{\mu}_{i|k} - \bm{\mu}_{\bm{E}_i})(\bm{\mu}_{i|k} - \bm{\mu}_{\bm{E}_i})^{\intercal}\Big).$$
+In the hierarchical prior M-step over seen series, with effective counts $N_k \equiv \sum_{i=1}^{\mathtt{N}_{\text{seen}}} \gamma_{i,k}$ and weak Dirichlet smoothing $\alpha_0 = 0.5$:
+$$\pi_k \leftarrow \frac{N_k + \alpha_0}{\mathtt{N}_{\text{seen}} + \mathtt{K}\alpha_0}, \qquad \bm{m}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}} \gamma_{i,k}\bm{\mu}_{i|k},$$
+$$\mathbf{C}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}} \gamma_{i,k}\Big(\bm{\Sigma}_{i|k} + (\bm{\mu}_{i|k}-\bm{m}_k)(\bm{\mu}_{i|k}-\bm{m}_k)^{\intercal}\Big) + \epsilon_{\text{cov}}\mathbf{I}_{\mathtt{E}}, \qquad \epsilon_{\text{cov}} = 10^{-3}.$$
+For unseen test series, $(\pi_k, \bm{m}_k, \mathbf{C}_k)$ remain frozen and the same closed-form equation computes $\gamma_{i,k}$ and $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ strictly from prefix observations.
+
+---
+
+## 4. Assumptions and Approximations
+
+1. **Local linearization in the E-step:** Each EM round linearizes the LSTM output around the current embedding mean $\bm{m}_i$. Re-linearizing at every EM round (and iteratively on unseen prefixes, e.g., 2 Gauss-Newton / Laplace passes) corrects curvature errors.
+2. **Conditional independence across windows in the E-step:** Observation residuals $\bm{\epsilon}_{i,t}$ across windows are treated as conditionally independent given $\bm{E}_i$ and lookback $\bm{x}_{i,t}$. On `periodic_shape` where residuals are AR(1), the multi-step windows overlap; therefore empirical calibration of $\sigma^2_{\text{ale}}$ on the disjoint `cal` block is used to check predictive coverage, and we monitor whether posterior uncertainty remains well calibrated.
+3. **Diagonal input variance during LSTM M-step:** `forecast_with_embeddings` propagates the diagonal of $\bm{\Sigma}_{\bm{E}_i}$ during weight updates, while full $\bm{\Sigma}_{\bm{E}_i}$ is retained in the E-step and in final predictive uncertainty evaluation.
+
+---
+
+## 5. Evaluation Metrics and Uncertainty Decomposition
+
+All forecasting metrics are computed on the **training-standardized scale** for both seen and unseen test series. For each test observation $y_n$ with Gaussian predictive distribution $\mathcal{N}(\mu_n, \sigma^2_{\text{total},n})$:
+
+$$\mathrm{RMSE} = \sqrt{\frac{1}{\mathtt{D}}\sum_{n=1}^{\mathtt{D}} (y_n - \mu_n)^2}, \qquad \mathrm{MAE} = \frac{1}{\mathtt{D}}\sum_{n=1}^{\mathtt{D}} |y_n - \mu_n|,$$
+
+$$\mathrm{LL} = \frac{1}{\mathtt{D}}\sum_{n=1}^{\mathtt{D}} \left[-\tfrac{1}{2}\ln(2\pi\sigma^2_{\text{total},n}) - \frac{(y_n-\mu_n)^2}{2\sigma^2_{\text{total},n}}\right],$$
+
+$$\mathrm{CRPS} = \frac{1}{\mathtt{D}}\sum_{n=1}^{\mathtt{D}} \sigma_{\text{total},n}\!\left[z_n\big(2\Phi(z_n)-1\big) + 2\varphi(z_n) - \frac{1}{\sqrt{\pi}}\right], \qquad z_n \equiv \frac{y_n - \mu_n}{\sigma_{\text{total},n}}.$$
+
+### Epistemic / Aleatoric Variance Decomposition
+For horizon $h$ at test window $(i,t)$:
+- **Epistemic variance:** $\sigma^2_{\text{epi},i,t,h} \equiv v^{\text{net}}_{i,t,h} + \bm{g}_{i,t,h}^{\intercal}\bm{\Sigma}_{\bm{E}_i}\bm{g}_{i,t,h}$, combining cuTAGI weight uncertainty and full-covariance latent ID uncertainty.
+- **Aleatoric variance:** $\sigma^2_{\text{ale},h} \equiv \hat{\sigma}^2_{\text{ale},h}$, the noise variance calibrated on `cal`.
+- **Total predictive variance:** $\sigma^2_{\text{total},i,t,h} = \sigma^2_{\text{epi},i,t,h} + \sigma^2_{\text{ale},h}$, verified numerically via `check_variance_decomposition`.
+
+### Similarity Representation Metrics
+Let $\mathbf{S}^{\text{true}}_{ij} \equiv \frac{\langle \check{\bm{z}}_i, \check{\bm{z}}_j\rangle}{\|\check{\bm{z}}_i\|_2\|\check{\bm{z}}_j\|_2}$ and $\hat{\mathbf{S}}_{ij} \equiv \frac{\langle \tilde{\bm{\mu}}_i, \tilde{\bm{\mu}}_j\rangle}{\|\tilde{\bm{\mu}}_i\|_2\|\tilde{\bm{\mu}}_j\|_2}$ where $\tilde{\bm{\mu}}_i \equiv \bm{\mu}_{\bm{E}_i} - \bar{\bm{\mu}}_{\bm{E}}$ is the centered embedding mean across the evaluated series cohort.
+- `sim_spearman`: Spearman rank correlation between off-diagonal upper triangles of $\hat{\mathbf{S}}$ and $\mathbf{S}^{\text{true}}$.
+- `dist_spearman`: Spearman rank correlation between pairwise Euclidean distances $\|\bm{\mu}_{\bm{E}_i} - \bm{\mu}_{\bm{E}_j}\|_2$ and $\|\check{\bm{z}}_i - \check{\bm{z}}_j\|_2$.
+- `top5_overlap`: Mean fraction of top-5 cosine neighbors in $\hat{\mathbf{S}}$ that appear in the top-5 cosine neighbors of $\mathbf{S}^{\text{true}}$.
+- `cluster_1nn`: Leave-one-out 1-NN classification accuracy on true latent family $c_i$ using Euclidean distance in $\bm{\mu}_{\bm{E}}$ (for unseen series, matching against seen reference embeddings or leave-one-out within unseen).
+- `subspace_r2`: Ridge-free OLS linear $R^2$ mapping $\bm{\mu}_{\bm{E}} \to \check{\bm{z}}$, fitted on seen series and evaluated on unseen series.
+- `eff_rank`: Effective rank $\exp\!\big(-\sum_{d=1}^{\mathtt{E}} p_d \ln p_d\big)$ where $p_d \equiv \lambda_d / \sum_j \lambda_j$ are normalized eigenvalues of the sample covariance of $\bm{\mu}_{\bm{E}}$.
+- `donor_gain_pct`: Percentage RMSE reduction when replacing each series' embedding with its nearest learned cosine neighbor compared to the mean RMSE across 5 fixed random donors.
