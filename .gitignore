@@ -54,3 +54,10 @@ data/toy_embedding/
 config/
 experiments/notebooks/
 *.log
+
+# scientific-experiments: worktrees and shared run outputs
+.worktrees/
+experiments/*/data
+experiments/*/results
+experiments/*/logs
+.venv/
