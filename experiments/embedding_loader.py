@@ -98,8 +98,7 @@ class EmbeddingLayer:
         self.var = self.var.astype(np.float32)
 
         # Buffers for accumulating updates
-        self.mu_buffer = None
-        self.var_buffer = None
+        self._pending_messages = None
 
     def __call__(self, idx: np.ndarray) -> tuple:
         """
@@ -122,83 +121,74 @@ class EmbeddingLayer:
         skip_update: bool = False,
         accumulate: bool = False,
     ):
-        """
-        Applies a delta update to embedding vectors.
-        Handles batches and sums updates for repeated indices using np.add.at.
+        """Fuse per-observation Gaussian posterior changes for shared IDs.
 
-        Args:
-            idx: Indices to update.
-            mu_delta: Update for means.
-            var_delta: Update for variances.
-            lr: Learning rate.
-            skip_update: If True, do nothing.
-            accumulate: If True, add updates to a buffer instead of applying immediately.
-                        Call apply_accumulated_updates() to apply them later.
+        Each observation was evaluated against the embedding prior at lookup.
+        Its likelihood message is the ratio of its diagonal posterior to that
+        prior. Independent messages add in natural parameters. The learning
+        rate damps each observation's moment change before taking the ratio.
+        Negative IDs mark padding. Deferred messages are applied on flush.
         """
-        if skip_update:
+        if skip_update or lr == 0:
             return
-
-        # Ensure idx is an array for consistent processing
         idx = np.atleast_1d(idx)
+        if idx.ndim != 1:
+            raise ValueError("Expected one embedding index per observation.")
+        active = idx >= 0
+        if not active.any():
+            return
+        ids = idx[active]
+        prior_var = np.maximum(self.var[ids].astype(np.float64), 1e-6)
+        prior_mu = self.mu[ids].astype(np.float64)
 
-        # Ensure deltas are at least 2D if they are 1D and idx is scalar
-        if idx.ndim == 1 and idx.size == 1 and mu_delta.ndim == 1:
-            mu_delta = mu_delta.reshape(1, -1)
-        if idx.ndim == 1 and idx.size == 1 and var_delta.ndim == 1:
-            var_delta = var_delta.reshape(1, -1)
+        def active_deltas(deltas):
+            values = np.asarray(deltas, dtype=np.float64)
+            if values.ndim == 1:
+                values = values[None, :] if len(idx) == 1 else values[:, None]
+            if values.ndim != 2 or len(values) != len(idx):
+                raise ValueError("Expected one row of embedding deltas per observation.")
+            return np.broadcast_to(values[active], prior_mu.shape) * lr
 
-        # Check dimensions match
-        if idx.shape[0] != mu_delta.shape[0] or idx.shape[0] != var_delta.shape[0]:
-            raise ValueError(
-                f"Shape mismatch: idx shape {idx.shape} does not match delta shapes "
-                f"{mu_delta.shape} or {var_delta.shape}"
-            )
-
-        # Check for negative indexes
-        active_mask = idx >= 0
-
-        # Filter indices and deltas
-        idx_filtered = idx[active_mask]
-
-        # Check if any valid indices remain
-        if idx_filtered.size == 0:
+        dm, dv = active_deltas(mu_delta), active_deltas(var_delta)
+        if not (np.isfinite(dm).all() and np.isfinite(dv).all()):
+            raise ValueError("Embedding updates must be finite.")
+        # Keep the existing variance floor when a local approximation overshoots.
+        post_var = np.maximum(prior_var + dv, 1e-6)
+        delta_precision = (prior_var - post_var) / (prior_var * post_var)
+        delta_information = dm / post_var + prior_mu * delta_precision
+        messages = np.stack((delta_precision, delta_information, dm, dv), axis=1)
+        if accumulate:
+            if self._pending_messages is None:
+                self._pending_messages = np.zeros(
+                    (len(self.mu), 4, self.mu.shape[1]), dtype=np.float64
+                )
+            np.add.at(self._pending_messages, ids, messages)
             return
 
-        mu_delta_filtered = mu_delta[active_mask] * lr
-        var_delta_filtered = var_delta[active_mask] * lr
+        unique_ids, inverse = np.unique(ids, return_inverse=True)
+        totals = np.zeros((len(unique_ids), 4, self.mu.shape[1]), dtype=np.float64)
+        np.add.at(totals, inverse, messages)
+        self._apply_messages(unique_ids, totals)
 
-        if accumulate:
-            # Initialize buffers if needed
-            if self.mu_buffer is None:
-                self.mu_buffer = np.zeros_like(self.mu)
-            if self.var_buffer is None:
-                self.var_buffer = np.zeros_like(self.var)
-
-            # Accumulate updates
-            np.add.at(self.mu_buffer, idx_filtered, mu_delta_filtered)
-            np.add.at(self.var_buffer, idx_filtered, var_delta_filtered)
-        else:
-            # Apply immediately
-            np.add.at(self.mu, idx_filtered, mu_delta_filtered)
-            np.add.at(self.var, idx_filtered, var_delta_filtered)
-
-            np.clip(self.var, 1e-6, 1.0, out=self.var)
+    def _apply_messages(self, ids, totals):
+        dp, di, dm, dv = totals.transpose(1, 0, 2)
+        prior_var = np.maximum(self.var[ids].astype(np.float64), 1e-6)
+        prior_mu = self.mu[ids].astype(np.float64)
+        precision = 1.0 / prior_var + dp
+        # Variance-increasing approximate messages can give an improper product.
+        # For those coordinates retain the existing bounded moment update.
+        proper = precision > 0
+        variance = np.divide(1.0, precision, out=prior_var + dv, where=proper)
+        mean = np.where(proper, prior_mu + variance * (di - prior_mu * dp), prior_mu + dm)
+        self.mu[ids] = mean
+        self.var[ids] = np.clip(variance, 1e-6, 1.0)
 
     def apply_accumulated_updates(self):
-        """
-        Applies any updates that have been accumulated in the buffers.
-        Resets buffers to zero after application.
-        """
-        if self.mu_buffer is not None:
-            self.mu += self.mu_buffer
-            self.mu_buffer.fill(0.0)
-
-        if self.var_buffer is not None:
-            self.var += self.var_buffer
-            self.var_buffer.fill(0.0)
-
-        # Ensure variance constraint
-        np.clip(self.var, 1e-6, 1.0, out=self.var)
+        """Consume all pending likelihood messages exactly once."""
+        if self._pending_messages is not None:
+            ids = np.flatnonzero(np.any(self._pending_messages, axis=(1, 2)))
+            self._apply_messages(ids, self._pending_messages[ids])
+            self._pending_messages = None
 
     def save(self, out_file: str):
         """Saves embeddings to a .npz file."""
@@ -216,8 +206,7 @@ class EmbeddingLayer:
         # Update embedding_dim based on loaded data
         self.embedding_dim = self.mu.shape
         # Reset buffers on load
-        self.mu_buffer = None
-        self.var_buffer = None
+        self._pending_messages = None
 
     def as_coordinates(self, n: int) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -492,8 +481,8 @@ class MappedTimeSeriesEmbeddings:
         accumulate: bool = False,
     ):
         """
-        Applies batch updates, delegating summation for shared embeddings
-        to the EmbeddingLayer's update method (which uses np.add.at).
+        Fuses observation messages for each shared categorical embedding
+        through its EmbeddingLayer.
         This method respects the order set in self.embedding_categories.
 
         Args:

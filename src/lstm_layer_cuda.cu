@@ -66,7 +66,9 @@ __global__ void lstm_sigmoid_cuda(float *mu_z, float *var_z, int no,
     float tmp = 1.0f / (1.0f + expf(-mu_z[off]));
     mu_a[off] = tmp;
     jcb[off] = tmp * (1.0f - tmp);
-    var_a[off] = jcb[off] * var_z[off] * jcb[off];
+    // For sigmoid and tanh, the derivative also equals the variance bound at this mean.
+    float variance = jcb[off] * var_z[off] * jcb[off];
+    var_a[off] = variance > jcb[off] ? jcb[off] : variance;
 }
 
 __global__ void lstm_tanh_cuda(float *mu_z, float *var_z, int no, int seq_len,
@@ -78,7 +80,9 @@ __global__ void lstm_tanh_cuda(float *mu_z, float *var_z, int no, int seq_len,
     float tmp = tanhf(mu_z[off]);
     mu_a[off] = tmp;
     jcb[off] = 1.0f - tmp * tmp;
-    var_a[off] = jcb[off] * var_z[off] * jcb[off];
+    // For sigmoid and tanh, the derivative also equals the variance bound at this mean.
+    float variance = jcb[off] * var_z[off] * jcb[off];
+    var_a[off] = variance > jcb[off] ? jcb[off] : variance;
 }
 
 __global__ void lstm_cov_input_cell_cuda(const float *var_ha, const float *mu_w,
@@ -213,53 +217,51 @@ __global__ void lstm_combine_delta_cuda(
 }
 
 __global__ void lstm_delta_z_cuda(
-    const float *mw, const float *Jf_ga, const float *mi_ga, const float *Ji_ga,
-    const float *mc_ga, const float *Jc_ga, const float *mo_ga,
-    const float *Jo_ga, const float *mc_prev, const float *mca,
-    const float *Jca, const float *delta_mu_out, const float *delta_var_out,
-    int w_pos_f, int w_pos_i, int w_pos_c, int w_pos_o, int no, int ni,
-    int seq_len, int time_step, int total, float *delta_mu, float *delta_var) {
+    const float* mw, const float* Jf_ga, const float* mi_ga, const float* Ji_ga,
+    const float* mc_ga, const float* Jc_ga, const float* mo_ga,
+    const float* Jo_ga, const float* mc_prev, const float* mca,
+    const float* Jca, const float* delta_mu_out, const float* delta_var_out,
+    const float* cell_mu, const float* cell_var, int w_pos_f, int w_pos_i,
+    int w_pos_c, int w_pos_o, int no, int ni, int seq_len, int time_step,
+    int total, float* delta_mu, float* delta_var) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= total) return;
     int ni_c = ni + no;
     int batch_idx = idx / ni_c;
     int output_idx = idx % ni_c;
-    float sum_mf = 0, sum_mi = 0, sum_mc = 0, sum_mo = 0;
+    float sum_mu_z = 0;
     float sum_var_z = 0;
     for (int j = 0; j < no; j++) {
         int k = j + batch_idx * seq_len * no + time_step * no;
         int delta_idx = batch_idx * no + j;
 
-        float Czz_f = Jca[k] * mo_ga[k] * Jf_ga[k] *
-                      mw[ni_c * j + output_idx + w_pos_f] * mc_prev[k];
-        float Czz_i = Jca[k] * mo_ga[k] * Ji_ga[k] *
-                      mw[ni_c * j + output_idx + w_pos_i] * mc_ga[k];
-        float Czz_c = Jca[k] * mo_ga[k] * Jc_ga[k] *
-                      mw[ni_c * j + output_idx + w_pos_c] * mi_ga[k];
-        float Czz_o = Jo_ga[k] * mw[ni_c * j + output_idx + w_pos_o] * mca[k];
-
-        sum_mf += Czz_f * delta_mu_out[delta_idx];
-        sum_mi += Czz_i * delta_mu_out[delta_idx];
-        sum_mc += Czz_c * delta_mu_out[delta_idx];
-        sum_mo += Czz_o * delta_mu_out[delta_idx];
-        float tmp = Czz_f + Czz_i + Czz_c + Czz_o;
-        sum_var_z += tmp * tmp * delta_var_out[delta_idx];
+        float cell_to_hidden = Jca[k] * mo_ga[k];
+        float cell_to_input =
+            Jf_ga[k] * mw[ni_c * j + output_idx + w_pos_f] * mc_prev[k] +
+            Ji_ga[k] * mw[ni_c * j + output_idx + w_pos_i] * mc_ga[k] +
+            Jc_ga[k] * mw[ni_c * j + output_idx + w_pos_c] * mi_ga[k];
+        float hidden_to_input =
+            cell_to_hidden * cell_to_input +
+            Jo_ga[k] * mw[ni_c * j + output_idx + w_pos_o] * mca[k];
+        sum_mu_z += hidden_to_input * delta_mu_out[delta_idx] +
+                    cell_to_input * cell_mu[delta_idx];
+        sum_var_z +=
+            hidden_to_input * hidden_to_input * delta_var_out[delta_idx] +
+            cell_to_input * cell_to_input * cell_var[delta_idx];
     }
     int m = batch_idx * ni_c + output_idx;
-    delta_mu[m] = sum_mf + sum_mi + sum_mc + sum_mo;
+    delta_mu[m] = sum_mu_z;
     delta_var[m] = sum_var_z;
 }
 
-__global__ void lstm_delta_w_cuda(const float *mha, const float *Jf_ga,
-                                  const float *mi_ga, const float *Ji_ga,
-                                  const float *mc_ga, const float *Jc_ga,
-                                  const float *mo_ga, const float *Jo_ga,
-                                  const float *mc_prev, const float *mca,
-                                  const float *Jc, const float *delta_mu,
-                                  const float *delta_var, int w_pos_f,
-                                  int w_pos_i, int w_pos_c, int w_pos_o, int no,
-                                  int ni, int batch_size, int seq_len,
-                                  int time_step, int total, float *sum_w) {
+__global__ void lstm_delta_w_cuda(
+    const float* mha, const float* Jf_ga, const float* mi_ga,
+    const float* Ji_ga, const float* mc_ga, const float* Jc_ga,
+    const float* mo_ga, const float* Jo_ga, const float* mc_prev,
+    const float* mca, const float* Jc, const float* delta_mu,
+    const float* delta_var, const float* cell_mu, const float* cell_var,
+    int w_pos_f, int w_pos_i, int w_pos_c, int w_pos_o, int no, int ni,
+    int batch_size, int seq_len, int time_step, int total, float* sum_w) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= total) return;
     int ni_c = ni + no;
@@ -273,17 +275,22 @@ __global__ void lstm_delta_w_cuda(const float *mha, const float *Jf_ga,
         int l = row + x * seq_len * ni_c + time_step * ni_c;
         int delta_idx = x * no + col;
 
-        float Cwa_f = Jc[k] * Jf_ga[k] * mc_prev[k] * mo_ga[k] * mha[l];
-        s_mu_f += Cwa_f * delta_mu[delta_idx];
-        s_var_f += Cwa_f * delta_var[delta_idx] * Cwa_f;
+        float cell_to_hidden = Jc[k] * mo_ga[k];
+        float dm_cell =
+            cell_mu[delta_idx] + cell_to_hidden * delta_mu[delta_idx];
+        float dv_cell = cell_var[delta_idx] +
+                        cell_to_hidden * cell_to_hidden * delta_var[delta_idx];
+        float Cwa_f = Jf_ga[k] * mc_prev[k] * mha[l];
+        s_mu_f += Cwa_f * dm_cell;
+        s_var_f += Cwa_f * dv_cell * Cwa_f;
 
-        float Cwa_i = Jc[k] * Ji_ga[k] * mc_ga[k] * mo_ga[k] * mha[l];
-        s_mu_i += Cwa_i * delta_mu[delta_idx];
-        s_var_i += Cwa_i * delta_var[delta_idx] * Cwa_i;
+        float Cwa_i = Ji_ga[k] * mc_ga[k] * mha[l];
+        s_mu_i += Cwa_i * dm_cell;
+        s_var_i += Cwa_i * dv_cell * Cwa_i;
 
-        float Cwa_c = Jc[k] * Jc_ga[k] * mi_ga[k] * mo_ga[k] * mha[l];
-        s_mu_c += Cwa_c * delta_mu[delta_idx];
-        s_var_c += Cwa_c * delta_var[delta_idx] * Cwa_c;
+        float Cwa_c = Jc_ga[k] * mi_ga[k] * mha[l];
+        s_mu_c += Cwa_c * dm_cell;
+        s_var_c += Cwa_c * dv_cell * Cwa_c;
 
         float Cwa_o = Jo_ga[k] * mca[k] * mha[l];
         s_mu_o += Cwa_o * delta_mu[delta_idx];
@@ -304,14 +311,15 @@ __global__ void lstm_delta_w_cuda(const float *mha, const float *Jf_ga,
     sum_w[3 * 2 * stride + 1 * stride + m] += s_var_o;
 }
 
-__global__ void lstm_delta_b_cuda(const float *Jf_ga, const float *mi_ga,
-                                  const float *Ji_ga, const float *mc_ga,
-                                  const float *Jc_ga, const float *mo_ga,
-                                  const float *Jo_ga, const float *mc_prev,
-                                  const float *mca, const float *Jc,
-                                  const float *delta_mu, const float *delta_var,
+__global__ void lstm_delta_b_cuda(const float* Jf_ga, const float* mi_ga,
+                                  const float* Ji_ga, const float* mc_ga,
+                                  const float* Jc_ga, const float* mo_ga,
+                                  const float* Jo_ga, const float* mc_prev,
+                                  const float* mca, const float* Jc,
+                                  const float* delta_mu, const float* delta_var,
+                                  const float* cell_mu, const float* cell_var,
                                   int no, int batch_size, int seq_len,
-                                  int time_step, float *sum_b) {
+                                  int time_step, float* sum_b) {
     int row = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= no) return;
     float s_mu_f = 0, s_var_f = 0, s_mu_i = 0, s_var_i = 0;
@@ -321,17 +329,22 @@ __global__ void lstm_delta_b_cuda(const float *Jf_ga, const float *mi_ga,
         int k = row + x * seq_len * no + time_step * no;
         int delta_idx = x * no + row;
 
-        float Cwa_f = Jc[k] * Jf_ga[k] * mc_prev[k] * mo_ga[k];
-        s_mu_f += Cwa_f * delta_mu[delta_idx];
-        s_var_f += Cwa_f * delta_var[delta_idx] * Cwa_f;
+        float cell_to_hidden = Jc[k] * mo_ga[k];
+        float dm_cell =
+            cell_mu[delta_idx] + cell_to_hidden * delta_mu[delta_idx];
+        float dv_cell = cell_var[delta_idx] +
+                        cell_to_hidden * cell_to_hidden * delta_var[delta_idx];
+        float Cwa_f = Jf_ga[k] * mc_prev[k];
+        s_mu_f += Cwa_f * dm_cell;
+        s_var_f += Cwa_f * dv_cell * Cwa_f;
 
-        float Cwa_i = Jc[k] * Ji_ga[k] * mc_ga[k] * mo_ga[k];
-        s_mu_i += Cwa_i * delta_mu[delta_idx];
-        s_var_i += Cwa_i * delta_var[delta_idx] * Cwa_i;
+        float Cwa_i = Ji_ga[k] * mc_ga[k];
+        s_mu_i += Cwa_i * dm_cell;
+        s_var_i += Cwa_i * dv_cell * Cwa_i;
 
-        float Cwa_c = Jc[k] * Jc_ga[k] * mi_ga[k] * mo_ga[k];
-        s_mu_c += Cwa_c * delta_mu[delta_idx];
-        s_var_c += Cwa_c * delta_var[delta_idx] * Cwa_c;
+        float Cwa_c = Jc_ga[k] * mi_ga[k];
+        s_mu_c += Cwa_c * dm_cell;
+        s_var_c += Cwa_c * dv_cell * Cwa_c;
 
         float Cwa_o = Jo_ga[k] * mca[k];
         s_mu_o += Cwa_o * delta_mu[delta_idx];
@@ -347,6 +360,21 @@ __global__ void lstm_delta_b_cuda(const float *Jf_ga, const float *mi_ga,
     sum_b[2 * 2 * no + 1 * no + row] += s_var_c;
     sum_b[3 * 2 * no + 0 * no + row] += s_mu_o;
     sum_b[3 * 2 * no + 1 * no + row] += s_var_o;
+}
+
+// Direct c[t-1] -> c[t] path. The other recurrent message travels through
+// h[t-1].
+__global__ void lstm_carry_cell_delta_cuda(
+    const float* forget, const float* output, const float* jcb_cell,
+    const float* hidden_mu, const float* hidden_var, int no, int seq_len, int t,
+    int total, float* cell_mu, float* cell_var) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+    int k = (idx / no * seq_len + t) * no + idx % no;
+    float h = output[k] * jcb_cell[k];
+    float f = forget[k];
+    cell_mu[idx] = f * (cell_mu[idx] + h * hidden_mu[idx]);
+    cell_var[idx] = f * f * (cell_var[idx] + h * h * hidden_var[idx]);
 }
 
 __global__ void lstm_split_delta_xh_cuda(
@@ -571,6 +599,10 @@ void LSTMCuda::forward(BaseHiddenStates &input_states,
     int end_chunk = no * batch_size;
     unsigned int threads = this->num_cuda_threads;
 
+    // A caller may reuse the network with larger batches after initialization.
+    if (temp_states.size < end_chunk)
+        temp_states.set_size(end_chunk, batch_size);
+
     this->set_cap_factor_udapte(batch_size);
 
     if (this->_batch_size != batch_size) {
@@ -724,12 +756,18 @@ void LSTMCuda::forward(BaseHiddenStates &input_states,
                    n * sizeof(float), cudaMemcpyDeviceToDevice);
     }
 
-    // Extract last timestep output
-    if (this->last_timestep) {
+    // Compact into separate buffers: different blocks may otherwise overwrite
+    // the source for an earlier batch element before it has been read.
+    if (this->last_timestep && seq_len > 1) {
+        auto& scratch = static_cast<TempStateCuda&>(temp_states);
         lstm_extract_last_timestep_cuda<<<act_blocks, threads>>>(
-            cu_out->d_mu_a, no, seq_len, end_chunk, cu_out->d_mu_a);
+            cu_out->d_mu_a, no, seq_len, end_chunk, scratch.d_tmp_1);
         lstm_extract_last_timestep_cuda<<<act_blocks, threads>>>(
-            cu_out->d_var_a, no, seq_len, end_chunk, cu_out->d_var_a);
+            cu_out->d_var_a, no, seq_len, end_chunk, scratch.d_tmp_2);
+        cudaMemcpyAsync(cu_out->d_mu_a, scratch.d_tmp_1,
+                        end_chunk * sizeof(float), cudaMemcpyDeviceToDevice);
+        cudaMemcpyAsync(cu_out->d_var_a, scratch.d_tmp_2,
+                        end_chunk * sizeof(float), cudaMemcpyDeviceToDevice);
         output_states.seq_len = 1;
     }
 
@@ -754,6 +792,11 @@ void LSTMCuda::backward(BaseDeltaStates &input_delta_states,
     constexpr unsigned int threads = 256;
 
     cudaSetDevice(this->device_idx);
+
+    auto& scratch = static_cast<TempStateCuda&>(temp_states);
+    float *cell_mu = scratch.d_tmp_1, *cell_var = scratch.d_tmp_2;
+    cudaMemset(cell_mu, 0, batch_size * no * sizeof(float));
+    cudaMemset(cell_var, 0, batch_size * no * sizeof(float));
 
     // Zero recurrent delta and accumulators
     cudaMemset(d_buf_rec_mu, 0, batch_size * no * sizeof(float));
@@ -799,9 +842,9 @@ void LSTMCuda::backward(BaseDeltaStates &input_delta_states,
                 lstm_state.d_jcb_c_ga, lstm_state.d_mu_o_ga,
                 lstm_state.d_jcb_o_ga, lstm_state.d_mu_c_prev,
                 lstm_state.d_mu_ca, lstm_state.d_jcb_ca, d_buf_combined_mu,
-                d_buf_combined_var, this->w_pos_f, this->w_pos_i, this->w_pos_c,
-                this->w_pos_o, no, ni, batch_size, seq_len, t, ni_c * no,
-                d_buf_sum_w);
+                d_buf_combined_var, cell_mu, cell_var, this->w_pos_f,
+                this->w_pos_i, this->w_pos_c, this->w_pos_o, no, ni, batch_size,
+                seq_len, t, ni_c * no, d_buf_sum_w);
 
             if (this->bias) {
                 lstm_delta_b_cuda<<<blocks_no, threads>>>(
@@ -810,8 +853,8 @@ void LSTMCuda::backward(BaseDeltaStates &input_delta_states,
                     lstm_state.d_jcb_c_ga, lstm_state.d_mu_o_ga,
                     lstm_state.d_jcb_o_ga, lstm_state.d_mu_c_prev,
                     lstm_state.d_mu_ca, lstm_state.d_jcb_ca, d_buf_combined_mu,
-                    d_buf_combined_var, no, batch_size, seq_len, t,
-                    d_buf_sum_b);
+                    d_buf_combined_var, cell_mu, cell_var, no, batch_size,
+                    seq_len, t, d_buf_sum_b);
             }
         }
 
@@ -824,9 +867,16 @@ void LSTMCuda::backward(BaseDeltaStates &input_delta_states,
             lstm_state.d_jcb_i_ga, lstm_state.d_mu_c_ga, lstm_state.d_jcb_c_ga,
             lstm_state.d_mu_o_ga, lstm_state.d_jcb_o_ga, lstm_state.d_mu_c_prev,
             lstm_state.d_mu_ca, lstm_state.d_jcb_ca, d_buf_combined_mu,
-            d_buf_combined_var, this->w_pos_f, this->w_pos_i, this->w_pos_c,
-            this->w_pos_o, no, ni, seq_len, t, batch_size * ni_c, d_buf_xh_mu,
-            d_buf_xh_var);
+            d_buf_combined_var, cell_mu, cell_var, this->w_pos_f, this->w_pos_i,
+            this->w_pos_c, this->w_pos_o, no, ni, seq_len, t, batch_size * ni_c,
+            d_buf_xh_mu, d_buf_xh_var);
+
+        if (t > 0) {
+            lstm_carry_cell_delta_cuda<<<blocks_no_b, threads>>>(
+                lstm_state.d_mu_f_ga, lstm_state.d_mu_o_ga, lstm_state.d_jcb_ca,
+                d_buf_combined_mu, d_buf_combined_var, no, seq_len, t,
+                batch_size * no, cell_mu, cell_var);
+        }
 
         // Split delta_xh -> output + recurrent
         lstm_split_delta_xh_cuda<<<blocks_nic_b, threads>>>(

@@ -152,6 +152,14 @@ class Sequential {
     std::tuple<pybind11::array_t<float>, pybind11::array_t<float>>
     get_input_states();
 
+    pybind11::array_t<float> input_sensitivity(int output_index);
+    pybind11::array_t<float> add_output_variance(
+        pybind11::array_t<float,
+                          pybind11::array::c_style | pybind11::array::forcecast>
+            extra);
+    std::tuple<pybind11::array_t<float>, pybind11::array_t<float>>
+    get_output_deltas();
+
     // DEBUG
     void output_to_host();
     void delta_z_to_host();

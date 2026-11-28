@@ -371,6 +371,18 @@ class Sequential:
         """
         return self._cpp_backend.get_outputs_smoother()
 
+    def input_sensitivity(self, output_index: int) -> np.ndarray:
+        """Return d(output preactivation)/d(input) per multistep LSTM window."""
+        return self._cpp_backend.input_sensitivity(output_index)
+
+    def add_output_variance(self, extra: np.ndarray) -> np.ndarray:
+        """Add independent preactivation variance to the current predictive variance."""
+        return self._cpp_backend.add_output_variance(np.ascontiguousarray(extra, dtype=np.float32))
+
+    def get_output_deltas(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Read the output updater's messages before calling backward."""
+        return self._cpp_backend.get_output_deltas()
+
     def get_input_states(self) -> Tuple[np.ndarray, np.ndarray]:
         """Gets the input states of the model.
 

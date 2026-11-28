@@ -102,7 +102,9 @@ void lstm_sigmoid_mean_var(std::vector<float> &mu_z, std::vector<float> &var_z,
         float tmp = 1.0f / (1.0f + expf(-mu_z[off]));
         mu_a[off] = tmp;
         jcb[off] = tmp * (1.0f - tmp);
-        var_a[off] = jcb[off] * var_z[off] * jcb[off];
+        // For sigmoid and tanh, the derivative also equals the variance bound at this mean.
+        float variance = jcb[off] * var_z[off] * jcb[off];
+        var_a[off] = variance > jcb[off] ? jcb[off] : variance;
     }
 }
 
@@ -117,7 +119,9 @@ void lstm_tanh_mean_var(std::vector<float> &mu_z, std::vector<float> &var_z,
         float tmp = tanhf(mu_z[off]);
         mu_a[off] = tmp;
         jcb[off] = 1.0f - tmp * tmp;
-        var_a[off] = jcb[off] * var_z[off] * jcb[off];
+        // For sigmoid and tanh, the derivative also equals the variance bound at this mean.
+        float variance = jcb[off] * var_z[off] * jcb[off];
+        var_a[off] = variance > jcb[off] ? jcb[off] : variance;
     }
 }
 void lstm_cov_input_cell_states(std::vector<float> &var_ha,
@@ -216,64 +220,65 @@ void lstm_hidden_state_mean_var(std::vector<float> &mu_o_ga,
 // BACKWARD FREE FUNCTIONS
 ////////////////////////////////////////////////////////////////////////////////
 
-void lstm_delta_mean_var_z(std::vector<float> &mw, std::vector<float> &Jf_ga,
-                           std::vector<float> &mi_ga, std::vector<float> &Ji_ga,
-                           std::vector<float> &mc_ga, std::vector<float> &Jc_ga,
-                           std::vector<float> &mo_ga, std::vector<float> &Jo_ga,
-                           std::vector<float> &mc_prev, std::vector<float> &mca,
-                           std::vector<float> &Jca,
-                           std::vector<float> &delta_mu_out,
-                           std::vector<float> &delta_var_out, int w_pos_f,
+void lstm_delta_mean_var_z(std::vector<float>& mw, std::vector<float>& Jf_ga,
+                           std::vector<float>& mi_ga, std::vector<float>& Ji_ga,
+                           std::vector<float>& mc_ga, std::vector<float>& Jc_ga,
+                           std::vector<float>& mo_ga, std::vector<float>& Jo_ga,
+                           std::vector<float>& mc_prev, std::vector<float>& mca,
+                           std::vector<float>& Jca,
+                           std::vector<float>& delta_mu_out,
+                           std::vector<float>& delta_var_out,
+                           const std::vector<float>& cell_mu,
+                           const std::vector<float>& cell_var, int w_pos_f,
                            int w_pos_i, int w_pos_c, int w_pos_o, int no,
                            int ni, int start_idx, int end_idx, int seq_len,
-                           int time_step, std::vector<float> &delta_mu,
-                           std::vector<float> &delta_var) {
+                           int time_step, std::vector<float>& delta_mu,
+                           std::vector<float>& delta_var) {
     int ni_c = ni + no;
     for (int idx = start_idx; idx < end_idx; idx++) {
         int batch_idx = idx / ni_c;   // batch index
         int output_idx = idx % ni_c;  // output index
-        float sum_mf = 0, sum_mi = 0, sum_mc = 0, sum_mo = 0;
+        float sum_mu_z = 0;
         float sum_var_z = 0;
         for (int j = 0; j < no; j++) {
             int k = j + batch_idx * seq_len * no + time_step * no;
             int delta_idx = batch_idx * no + j;
 
-            float Czz_f = Jca[k] * mo_ga[k] * Jf_ga[k] *
-                          mw[ni_c * j + output_idx + w_pos_f] * mc_prev[k];
-            float Czz_i = Jca[k] * mo_ga[k] * Ji_ga[k] *
-                          mw[ni_c * j + output_idx + w_pos_i] * mc_ga[k];
-            float Czz_c = Jca[k] * mo_ga[k] * Jc_ga[k] *
-                          mw[ni_c * j + output_idx + w_pos_c] * mi_ga[k];
-            float Czz_o =
+            float cell_to_hidden = Jca[k] * mo_ga[k];
+            float cell_to_input =
+                Jf_ga[k] * mw[ni_c * j + output_idx + w_pos_f] * mc_prev[k] +
+                Ji_ga[k] * mw[ni_c * j + output_idx + w_pos_i] * mc_ga[k] +
+                Jc_ga[k] * mw[ni_c * j + output_idx + w_pos_c] * mi_ga[k];
+            float hidden_to_input =
+                cell_to_hidden * cell_to_input +
                 Jo_ga[k] * mw[ni_c * j + output_idx + w_pos_o] * mca[k];
-
-            sum_mf += Czz_f * delta_mu_out[delta_idx];
-            sum_mi += Czz_i * delta_mu_out[delta_idx];
-            sum_mc += Czz_c * delta_mu_out[delta_idx];
-            sum_mo += Czz_o * delta_mu_out[delta_idx];
-            sum_var_z += powf(Czz_f + Czz_i + Czz_c + Czz_o, 2) *
-                         delta_var_out[delta_idx];
+            sum_mu_z += hidden_to_input * delta_mu_out[delta_idx] +
+                        cell_to_input * cell_mu[delta_idx];
+            sum_var_z +=
+                hidden_to_input * hidden_to_input * delta_var_out[delta_idx] +
+                cell_to_input * cell_to_input * cell_var[delta_idx];
         }
         int m = batch_idx * ni_c + output_idx;
-        delta_mu[m] = sum_mf + sum_mi + sum_mc + sum_mo;
+        delta_mu[m] = sum_mu_z;
         delta_var[m] = sum_var_z;
     }
 }
 
 void lstm_delta_mean_var_w(
-    std::vector<float> &mha, std::vector<float> &Jf_ga,
-    std::vector<float> &mi_ga, std::vector<float> &Ji_ga,
-    std::vector<float> &mc_ga, std::vector<float> &Jc_ga,
-    std::vector<float> &mo_ga, std::vector<float> &Jo_ga,
-    std::vector<float> &mc_prev, std::vector<float> &mca,
-    std::vector<float> &Jc, std::vector<float> &delta_mu,
-    std::vector<float> &delta_var, int w_pos_f, int w_pos_i, int w_pos_c,
+    std::vector<float>& mha, std::vector<float>& Jf_ga,
+    std::vector<float>& mi_ga, std::vector<float>& Ji_ga,
+    std::vector<float>& mc_ga, std::vector<float>& Jc_ga,
+    std::vector<float>& mo_ga, std::vector<float>& Jo_ga,
+    std::vector<float>& mc_prev, std::vector<float>& mca,
+    std::vector<float>& Jc, std::vector<float>& delta_mu,
+    std::vector<float>& delta_var, const std::vector<float>& cell_mu,
+    const std::vector<float>& cell_var, int w_pos_f, int w_pos_i, int w_pos_c,
     int w_pos_o, int no, int ni, int start_idx, int end_idx, int batch_size,
-    int seq_len, int time_step, std::vector<float> &sum_mu_w_f,
-    std::vector<float> &sum_var_w_f, std::vector<float> &sum_mu_w_i,
-    std::vector<float> &sum_var_w_i, std::vector<float> &sum_mu_w_c,
-    std::vector<float> &sum_var_w_c, std::vector<float> &sum_mu_w_o,
-    std::vector<float> &sum_var_w_o) {
+    int seq_len, int time_step, std::vector<float>& sum_mu_w_f,
+    std::vector<float>& sum_var_w_f, std::vector<float>& sum_mu_w_i,
+    std::vector<float>& sum_var_w_i, std::vector<float>& sum_mu_w_c,
+    std::vector<float>& sum_var_w_c, std::vector<float>& sum_mu_w_o,
+    std::vector<float>& sum_var_w_o) {
     int ni_c = ni + no;
     for (int idx = start_idx; idx < end_idx; idx++) {
         int row = idx / no;  // input index
@@ -285,17 +290,23 @@ void lstm_delta_mean_var_w(
             int l = row + x * seq_len * ni_c + time_step * ni_c;
             int delta_idx = x * no + col;
 
-            float Cwa_f = Jc[k] * Jf_ga[k] * mc_prev[k] * mo_ga[k] * mha[l];
-            s_mu_f += Cwa_f * delta_mu[delta_idx];
-            s_var_f += Cwa_f * delta_var[delta_idx] * Cwa_f;
+            float cell_to_hidden = Jc[k] * mo_ga[k];
+            float dm_cell =
+                cell_mu[delta_idx] + cell_to_hidden * delta_mu[delta_idx];
+            float dv_cell = cell_var[delta_idx] + cell_to_hidden *
+                                                      cell_to_hidden *
+                                                      delta_var[delta_idx];
+            float Cwa_f = Jf_ga[k] * mc_prev[k] * mha[l];
+            s_mu_f += Cwa_f * dm_cell;
+            s_var_f += Cwa_f * dv_cell * Cwa_f;
 
-            float Cwa_i = Jc[k] * Ji_ga[k] * mc_ga[k] * mo_ga[k] * mha[l];
-            s_mu_i += Cwa_i * delta_mu[delta_idx];
-            s_var_i += Cwa_i * delta_var[delta_idx] * Cwa_i;
+            float Cwa_i = Ji_ga[k] * mc_ga[k] * mha[l];
+            s_mu_i += Cwa_i * dm_cell;
+            s_var_i += Cwa_i * dv_cell * Cwa_i;
 
-            float Cwa_c = Jc[k] * Jc_ga[k] * mi_ga[k] * mo_ga[k] * mha[l];
-            s_mu_c += Cwa_c * delta_mu[delta_idx];
-            s_var_c += Cwa_c * delta_var[delta_idx] * Cwa_c;
+            float Cwa_c = Jc_ga[k] * mi_ga[k] * mha[l];
+            s_mu_c += Cwa_c * dm_cell;
+            s_var_c += Cwa_c * dv_cell * Cwa_c;
 
             float Cwa_o = Jo_ga[k] * mca[k] * mha[l];
             s_mu_o += Cwa_o * delta_mu[delta_idx];
@@ -314,17 +325,19 @@ void lstm_delta_mean_var_w(
 }
 
 void lstm_delta_mean_var_b(
-    std::vector<float> &Jf_ga, std::vector<float> &mi_ga,
-    std::vector<float> &Ji_ga, std::vector<float> &mc_ga,
-    std::vector<float> &Jc_ga, std::vector<float> &mo_ga,
-    std::vector<float> &Jo_ga, std::vector<float> &mc_prev,
-    std::vector<float> &mca, std::vector<float> &Jc,
-    std::vector<float> &delta_mu, std::vector<float> &delta_var, int no,
-    int start_idx, int end_idx, int batch_size, int seq_len, int time_step,
-    std::vector<float> &sum_mu_b_f, std::vector<float> &sum_var_b_f,
-    std::vector<float> &sum_mu_b_i, std::vector<float> &sum_var_b_i,
-    std::vector<float> &sum_mu_b_c, std::vector<float> &sum_var_b_c,
-    std::vector<float> &sum_mu_b_o, std::vector<float> &sum_var_b_o) {
+    std::vector<float>& Jf_ga, std::vector<float>& mi_ga,
+    std::vector<float>& Ji_ga, std::vector<float>& mc_ga,
+    std::vector<float>& Jc_ga, std::vector<float>& mo_ga,
+    std::vector<float>& Jo_ga, std::vector<float>& mc_prev,
+    std::vector<float>& mca, std::vector<float>& Jc,
+    std::vector<float>& delta_mu, std::vector<float>& delta_var,
+    const std::vector<float>& cell_mu, const std::vector<float>& cell_var,
+    int no, int start_idx, int end_idx, int batch_size, int seq_len,
+    int time_step, std::vector<float>& sum_mu_b_f,
+    std::vector<float>& sum_var_b_f, std::vector<float>& sum_mu_b_i,
+    std::vector<float>& sum_var_b_i, std::vector<float>& sum_mu_b_c,
+    std::vector<float>& sum_var_b_c, std::vector<float>& sum_mu_b_o,
+    std::vector<float>& sum_var_b_o) {
     for (int row = start_idx; row < end_idx; row++) {
         float s_mu_f = 0, s_var_f = 0, s_mu_i = 0, s_var_i = 0;
         float s_mu_c = 0, s_var_c = 0, s_mu_o = 0, s_var_o = 0;
@@ -332,17 +345,23 @@ void lstm_delta_mean_var_b(
             int k = row + x * seq_len * no + time_step * no;
             int delta_idx = x * no + row;
 
-            float Cwa_f = Jc[k] * Jf_ga[k] * mc_prev[k] * mo_ga[k];
-            s_mu_f += Cwa_f * delta_mu[delta_idx];
-            s_var_f += Cwa_f * delta_var[delta_idx] * Cwa_f;
+            float cell_to_hidden = Jc[k] * mo_ga[k];
+            float dm_cell =
+                cell_mu[delta_idx] + cell_to_hidden * delta_mu[delta_idx];
+            float dv_cell = cell_var[delta_idx] + cell_to_hidden *
+                                                      cell_to_hidden *
+                                                      delta_var[delta_idx];
+            float Cwa_f = Jf_ga[k] * mc_prev[k];
+            s_mu_f += Cwa_f * dm_cell;
+            s_var_f += Cwa_f * dv_cell * Cwa_f;
 
-            float Cwa_i = Jc[k] * Ji_ga[k] * mc_ga[k] * mo_ga[k];
-            s_mu_i += Cwa_i * delta_mu[delta_idx];
-            s_var_i += Cwa_i * delta_var[delta_idx] * Cwa_i;
+            float Cwa_i = Ji_ga[k] * mc_ga[k];
+            s_mu_i += Cwa_i * dm_cell;
+            s_var_i += Cwa_i * dv_cell * Cwa_i;
 
-            float Cwa_c = Jc[k] * Jc_ga[k] * mi_ga[k] * mo_ga[k];
-            s_mu_c += Cwa_c * delta_mu[delta_idx];
-            s_var_c += Cwa_c * delta_var[delta_idx] * Cwa_c;
+            float Cwa_c = Jc_ga[k] * mi_ga[k];
+            s_mu_c += Cwa_c * dm_cell;
+            s_var_c += Cwa_c * dv_cell * Cwa_c;
 
             float Cwa_o = Jo_ga[k] * mca[k];
             s_mu_o += Cwa_o * delta_mu[delta_idx];
@@ -675,6 +694,9 @@ void LSTM::backward(BaseDeltaStates &input_delta_states,
     std::vector<float> combined_delta_mu(batch_size * no, 0.0f);
     std::vector<float> combined_delta_var(batch_size * no, 0.0f);
 
+    std::vector<float> cell_mu(batch_size * no, 0.0f),
+        cell_var(batch_size * no, 0.0f);
+
     // Temp buffer for full [x(t), h(t-1)]
     std::vector<float> delta_xh_mu(batch_size * ni_c, 0.0f);
     std::vector<float> delta_xh_var(batch_size * ni_c, 0.0f);
@@ -738,10 +760,11 @@ void LSTM::backward(BaseDeltaStates &input_delta_states,
                     lstm_states.mu_o_ga, lstm_states.jcb_o_ga,
                     lstm_states.mu_c_prev, lstm_states.mu_ca,
                     lstm_states.jcb_ca, combined_delta_mu, combined_delta_var,
-                    this->w_pos_f, this->w_pos_i, this->w_pos_c, this->w_pos_o,
-                    no, ni, s, e, batch_size, seq_len, t, sum_mu_w_f,
-                    sum_var_w_f, sum_mu_w_i, sum_var_w_i, sum_mu_w_c,
-                    sum_var_w_c, sum_mu_w_o, sum_var_w_o);
+                    cell_mu, cell_var, this->w_pos_f, this->w_pos_i,
+                    this->w_pos_c, this->w_pos_o, no, ni, s, e, batch_size,
+                    seq_len, t, sum_mu_w_f, sum_var_w_f, sum_mu_w_i,
+                    sum_var_w_i, sum_mu_w_c, sum_var_w_c, sum_mu_w_o,
+                    sum_var_w_o);
             });
 
             if (this->bias) {
@@ -752,10 +775,10 @@ void LSTM::backward(BaseDeltaStates &input_delta_states,
                         lstm_states.jcb_c_ga, lstm_states.mu_o_ga,
                         lstm_states.jcb_o_ga, lstm_states.mu_c_prev,
                         lstm_states.mu_ca, lstm_states.jcb_ca,
-                        combined_delta_mu, combined_delta_var, no, s, e,
-                        batch_size, seq_len, t, sum_mu_b_f, sum_var_b_f,
-                        sum_mu_b_i, sum_var_b_i, sum_mu_b_c, sum_var_b_c,
-                        sum_mu_b_o, sum_var_b_o);
+                        combined_delta_mu, combined_delta_var, cell_mu,
+                        cell_var, no, s, e, batch_size, seq_len, t, sum_mu_b_f,
+                        sum_var_b_f, sum_mu_b_i, sum_var_b_i, sum_mu_b_c,
+                        sum_var_b_c, sum_mu_b_o, sum_var_b_o);
                 });
             }
         }
@@ -769,9 +792,9 @@ void LSTM::backward(BaseDeltaStates &input_delta_states,
                 lstm_states.jcb_i_ga, lstm_states.mu_c_ga, lstm_states.jcb_c_ga,
                 lstm_states.mu_o_ga, lstm_states.jcb_o_ga,
                 lstm_states.mu_c_prev, lstm_states.mu_ca, lstm_states.jcb_ca,
-                combined_delta_mu, combined_delta_var, this->w_pos_f,
-                this->w_pos_i, this->w_pos_c, this->w_pos_o, no, ni, s, e,
-                seq_len, t, delta_xh_mu, delta_xh_var);
+                combined_delta_mu, combined_delta_var, cell_mu, cell_var,
+                this->w_pos_f, this->w_pos_i, this->w_pos_c, this->w_pos_o, no,
+                ni, s, e, seq_len, t, delta_xh_mu, delta_xh_var);
         });
 
         for (int b = 0; b < batch_size; b++) {
@@ -781,6 +804,13 @@ void LSTM::backward(BaseDeltaStates &input_delta_states,
                 output_delta_states.delta_var[idx] = delta_xh_var[b * ni_c + j];
             }
             for (int j = 0; j < no; j++) {
+                int idx = b * no + j;
+                int k = (b * seq_len + t) * no + j;
+                float h = lstm_states.jcb_ca[k] * lstm_states.mu_o_ga[k];
+                float f = lstm_states.mu_f_ga[k];
+                cell_mu[idx] = f * (cell_mu[idx] + h * combined_delta_mu[idx]);
+                cell_var[idx] =
+                    f * f * (cell_var[idx] + h * h * combined_delta_var[idx]);
                 delta_rec_mu[b * no + j] = delta_xh_mu[b * ni_c + ni + j];
                 delta_rec_var[b * no + j] = delta_xh_var[b * ni_c + ni + j];
             }

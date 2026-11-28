@@ -51,45 +51,48 @@ void lstm_hidden_state_mean_var(
     int time_step, std::vector<float> &mu_z, std::vector<float> &var_z);
 
 // Backward functions
-void lstm_delta_mean_var_z(std::vector<float> &mw, std::vector<float> &Jf_ga,
-                           std::vector<float> &mi_ga, std::vector<float> &Ji_ga,
-                           std::vector<float> &mc_ga, std::vector<float> &Jc_ga,
-                           std::vector<float> &mo_ga, std::vector<float> &Jo_ga,
-                           std::vector<float> &mc_prev, std::vector<float> &mca,
-                           std::vector<float> &Jca,
-                           std::vector<float> &delta_mu_out,
-                           std::vector<float> &delta_var_out, int w_pos_f,
-                           int w_pos_i, int w_pos_c, int w_pos_o, int no,
-                           int ni, int batch_size, int seq_len, int time_step,
-                           std::vector<float> &delta_mu,
-                           std::vector<float> &delta_var);
+void lstm_delta_mean_var_z(
+    std::vector<float>& mw, std::vector<float>& Jf_ga,
+    std::vector<float>& mi_ga, std::vector<float>& Ji_ga,
+    std::vector<float>& mc_ga, std::vector<float>& Jc_ga,
+    std::vector<float>& mo_ga, std::vector<float>& Jo_ga,
+    std::vector<float>& mc_prev, std::vector<float>& mca,
+    std::vector<float>& Jca, std::vector<float>& delta_mu_out,
+    std::vector<float>& delta_var_out, const std::vector<float>& cell_mu,
+    const std::vector<float>& cell_var, int w_pos_f, int w_pos_i, int w_pos_c,
+    int w_pos_o, int no, int ni, int start_idx, int end_idx, int seq_len,
+    int time_step, std::vector<float>& delta_mu, std::vector<float>& delta_var);
 
 void lstm_delta_mean_var_w(
-    std::vector<float> &mha, std::vector<float> &Jf_ga,
-    std::vector<float> &mi_ga, std::vector<float> &Ji_ga,
-    std::vector<float> &mc_ga, std::vector<float> &Jc_ga,
-    std::vector<float> &mo_ga, std::vector<float> &Jo_ga,
-    std::vector<float> &mc_prev, std::vector<float> &mca,
-    std::vector<float> &Jc, std::vector<float> &delta_m,
-    std::vector<float> &delta_S, int w_pos_f, int w_pos_i, int w_pos_c,
-    int w_pos_o, int no, int ni, int batch_size, int seq_len, int time_step,
-    std::vector<float> &sum_mu_w_f, std::vector<float> &sum_var_w_f,
-    std::vector<float> &sum_mu_w_i, std::vector<float> &sum_var_w_i,
-    std::vector<float> &sum_mu_w_c, std::vector<float> &sum_var_w_c,
-    std::vector<float> &sum_mu_w_o, std::vector<float> &sum_var_w_o);
+    std::vector<float>& mha, std::vector<float>& Jf_ga,
+    std::vector<float>& mi_ga, std::vector<float>& Ji_ga,
+    std::vector<float>& mc_ga, std::vector<float>& Jc_ga,
+    std::vector<float>& mo_ga, std::vector<float>& Jo_ga,
+    std::vector<float>& mc_prev, std::vector<float>& mca,
+    std::vector<float>& Jc, std::vector<float>& delta_mu,
+    std::vector<float>& delta_var, const std::vector<float>& cell_mu,
+    const std::vector<float>& cell_var, int w_pos_f, int w_pos_i, int w_pos_c,
+    int w_pos_o, int no, int ni, int start_idx, int end_idx, int batch_size,
+    int seq_len, int time_step, std::vector<float>& sum_mu_w_f,
+    std::vector<float>& sum_var_w_f, std::vector<float>& sum_mu_w_i,
+    std::vector<float>& sum_var_w_i, std::vector<float>& sum_mu_w_c,
+    std::vector<float>& sum_var_w_c, std::vector<float>& sum_mu_w_o,
+    std::vector<float>& sum_var_w_o);
 
 void lstm_delta_mean_var_b(
-    std::vector<float> &Jf_ga, std::vector<float> &mi_ga,
-    std::vector<float> &Ji_ga, std::vector<float> &mc_ga,
-    std::vector<float> &Jc_ga, std::vector<float> &mo_ga,
-    std::vector<float> &Jo_ga, std::vector<float> &mc_prev,
-    std::vector<float> &mca, std::vector<float> &Jc,
-    std::vector<float> &delta_m, std::vector<float> &delta_S, int no,
-    int batch_size, int seq_len, int time_step, std::vector<float> &sum_mu_b_f,
-    std::vector<float> &sum_var_b_f, std::vector<float> &sum_mu_b_i,
-    std::vector<float> &sum_var_b_i, std::vector<float> &sum_mu_b_c,
-    std::vector<float> &sum_var_b_c, std::vector<float> &sum_mu_b_o,
-    std::vector<float> &sum_var_b_o);
+    std::vector<float>& Jf_ga, std::vector<float>& mi_ga,
+    std::vector<float>& Ji_ga, std::vector<float>& mc_ga,
+    std::vector<float>& Jc_ga, std::vector<float>& mo_ga,
+    std::vector<float>& Jo_ga, std::vector<float>& mc_prev,
+    std::vector<float>& mca, std::vector<float>& Jc,
+    std::vector<float>& delta_mu, std::vector<float>& delta_var,
+    const std::vector<float>& cell_mu, const std::vector<float>& cell_var,
+    int no, int start_idx, int end_idx, int batch_size, int seq_len,
+    int time_step, std::vector<float>& sum_mu_b_f,
+    std::vector<float>& sum_var_b_f, std::vector<float>& sum_mu_b_i,
+    std::vector<float>& sum_var_b_i, std::vector<float>& sum_mu_b_c,
+    std::vector<float>& sum_var_b_c, std::vector<float>& sum_mu_b_o,
+    std::vector<float>& sum_var_b_o);
 
 void lstm_update_hidden_state_posterior(
     std::vector<float> &mu_h_prior, std::vector<float> &var_h_prior,

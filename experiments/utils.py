@@ -474,7 +474,7 @@ def split_full_dataset(
 
     X_all = TimeSeriesDataBuilder._load_data_from_csv(x_full_file, col_to_use=ts_to_use)
     DT_all = TimeSeriesDataBuilder._load_data_from_csv(
-        date_full_file, col_to_use=ts_to_use
+        date_full_file, col_to_use=ts_to_use, allow_single_column=True
     )
 
     if X_all.ndim == 1:
@@ -754,6 +754,7 @@ def build_model(
     shift_biases=False,
     sequential_model=False,
     cpu_threads: Optional[int] = None,
+    output_size: int = 1,
 ):
     manual_seed(seed)
     layers = []
@@ -781,10 +782,10 @@ def build_model(
         linear_input_size = current_input_size * input_seq_len
 
     if use_AGVI:
-        layers.append(Linear(linear_input_size, 2))
+        layers.append(Linear(linear_input_size, 2 * output_size))
         layers.append(EvenExp())
     else:
-        layers.append(Linear(linear_input_size, 1))
+        layers.append(Linear(linear_input_size, output_size))
 
     net = Sequential(*layers)
 
@@ -828,6 +829,7 @@ def prepare_input(
     embeddings: Optional[np.ndarray] = None,
     input_seq_len: Optional[int] = None,
     sequential_model: bool = False,
+    covariate_window_mode: Optional[str] = None,
 ):
     if var_x is None:
         var_x = np.zeros_like(x, dtype=np.float32)
@@ -838,7 +840,9 @@ def prepare_input(
         inferred_input_seq_len = look_back_mu.shape[1]
     target_positions = None
     if look_back_mu is not None:
-        target_positions = get_target_positions(x.shape[1], inferred_input_seq_len)
+        target_positions = get_target_positions(
+            x.shape[1], inferred_input_seq_len, covariate_window_mode
+        )
 
     if look_back_mu is not None:
         active_rows = np.where(active_mask)[0]
@@ -907,45 +911,82 @@ def prepare_input(
     return flat_x, flat_var
 
 
-def get_target_positions(total_width: int, input_seq_len: int) -> np.ndarray:
+def get_target_positions(
+    total_width: int,
+    input_seq_len: int,
+    covariate_window_mode: Optional[str] = None,
+) -> np.ndarray:
     if input_seq_len is None or input_seq_len <= 0:
         raise ValueError("input_seq_len must be a positive integer.")
+    if covariate_window_mode == "last_step":
+        return np.arange(input_seq_len)
     if total_width > input_seq_len and total_width % input_seq_len == 0:
         step_width = total_width // input_seq_len
         return np.arange(0, input_seq_len * step_width, step_width)
     return np.arange(input_seq_len)
 
 
-def extract_target_history(x: np.ndarray, input_seq_len: int) -> np.ndarray:
-    return x[:, get_target_positions(x.shape[1], input_seq_len)]
+def extract_target_history(
+    x: np.ndarray, input_seq_len: int, covariate_window_mode: Optional[str] = None
+) -> np.ndarray:
+    return x[:, get_target_positions(x.shape[1], input_seq_len, covariate_window_mode)]
 
 
-def extract_embedding_deltas(
-    mu_delta: np.ndarray,
-    var_delta: np.ndarray,
-    input_seq_len: int,
-    total_emb_size: int,
-    sequential_model: bool,
-) -> tuple[np.ndarray, np.ndarray]:
-    if total_emb_size <= 0:
-        return (
-            np.empty((mu_delta.shape[0], 0), dtype=np.float32),
-            np.empty((var_delta.shape[0], 0), dtype=np.float32),
+def forecast_with_embeddings(net, x, var_x, tied_size, flatten_window=False):
+    """Linearize each output with respect to one shared vector per window."""
+    if flatten_window:
+        net_x = x.reshape(len(x), -1)
+    else:
+        net_x = x
+    if not tied_size:
+        mean, variance = net(net_x, var_x.reshape(net_x.shape))
+        return mean, variance, None
+
+    # Condition on the embedding mean. Add its uncertainty once at the output
+    # so that repeated uses of the same coordinate can reinforce or cancel.
+    prior = var_x[:, 0, -tied_size:].copy()
+    conditional_var = var_x.copy()
+    conditional_var[:, :, -tied_size:] = 0
+    mean, _ = net(net_x, conditional_var.reshape(net_x.shape))
+    batch = len(x)
+    outputs = mean.size // batch
+    jacobian = np.empty((batch, outputs, tied_size), dtype=np.float32)
+    for i in range(outputs):
+        step_jacobian = net.input_sensitivity(i).reshape(x.shape)
+        jacobian[:, i] = step_jacobian[:, :, -tied_size:].sum(axis=1)
+
+    covariance = jacobian * prior[:, None, :]
+    extra_variance = (jacobian * covariance).sum(axis=2)
+    return mean, net.add_output_variance(extra_variance), covariance
+
+
+def tied_embedding_deltas(covariance, output_mu, output_var):
+    """Project the output updater's diagonal messages to the shared prior."""
+    shape = covariance.shape[:2] + (1,)
+    dm = (covariance * output_mu.reshape(shape)).sum(axis=1)
+    dv = (covariance**2 * output_var.reshape(shape)).sum(axis=1)
+    return dm, dv
+
+
+def update_output_messages(net, out_updater, y, use_AGVI, var_y):
+    if use_AGVI:
+        # Update output layer
+        out_updater.update_heteros(
+            output_states=net.output_z_buffer,
+            mu_obs=y,
+            delta_states=net.input_delta_z_buffer,
         )
-
-    if not sequential_model:
-        return mu_delta[:, -total_emb_size:], var_delta[:, -total_emb_size:]
-
-    step_width = mu_delta.shape[1] // input_seq_len
-    mu_steps = mu_delta.reshape(-1, input_seq_len, step_width)
-    var_steps = var_delta.reshape(-1, input_seq_len, step_width)
-    return (
-        mu_steps[:, :, -total_emb_size:].mean(axis=1),
-        var_steps[:, :, -total_emb_size:].mean(axis=1),
-    )
+    elif var_y is not None:
+        out_updater.update(
+            output_states=net.output_z_buffer,
+            mu_obs=y,
+            var_obs=var_y,
+            delta_states=net.input_delta_z_buffer,
+        )
+    else:
+        raise ValueError("var_y must be provided when not using AGVI")
 
 
-# Define function to calculate updates
 def calculate_updates(
     net,
     out_updater,
@@ -963,22 +1004,7 @@ def calculate_updates(
     """
     # calculate updates
     if train_mode:
-        if use_AGVI:
-            # Update output layer
-            out_updater.update_heteros(
-                output_states=net.output_z_buffer,
-                mu_obs=y,
-                delta_states=net.input_delta_z_buffer,
-            )
-        elif not use_AGVI and var_y is not None:
-            out_updater.update(
-                output_states=net.output_z_buffer,
-                mu_obs=y,
-                var_obs=var_y,
-                delta_states=net.input_delta_z_buffer,
-            )
-        else:
-            raise ValueError("var_y must be provided when not using AGVI")
+        update_output_messages(net, out_updater, y, use_AGVI, var_y)
 
         # Backward + step
         net.backward()

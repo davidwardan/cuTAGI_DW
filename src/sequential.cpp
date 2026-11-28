@@ -922,6 +922,120 @@ Sequential::get_input_states()
     return {py_delta_mu, py_delta_var};
 }
 
+// These windows start from zero recurrent state. A unit output message gives
+// signed sensitivities even when the observed residual is zero or missing.
+pybind11::array_t<float> Sequential::input_sensitivity(int output_index) {
+    if (!output_z_buffer || !input_delta_z_buffer || !input_state_update)
+        throw std::logic_error(
+            "Run a forward pass with input state updates enabled first.");
+    auto& out = *output_z_buffer;
+    const int width = out.actual_size;
+    for (const auto& layer : layers) {
+        auto type = layer->get_layer_type();
+        if (!layer->training ||
+            (type != LayerType::LSTM && type != LayerType::Linear &&
+             type != LayerType::Activation) ||
+            (type == LayerType::LSTM && layer->seq_len <= 1)) {
+            throw std::invalid_argument(
+                "Input sensitivity requires independent windows and cached "
+                "training states.");
+        }
+    }
+    if (out.seq_len != 1 || output_index < 0 || output_index >= width)
+        throw std::invalid_argument(
+            "Expected one output timestep and a valid output index.");
+    auto& seed = *input_delta_z_buffer;
+    const size_t n = out.block_size * width;
+    std::fill_n(seed.delta_mu.begin(), n, 0.f);
+    std::fill_n(seed.delta_var.begin(), n, 0.f);
+    for (size_t i = output_index; i < n; i += width) seed.delta_mu[i] = 1.f;
+#ifdef USE_CUDA
+    if (device == "cuda") {
+        auto& gpu = static_cast<DeltaStateCuda&>(seed);
+        cudaSetDevice(device_idx);
+        cudaMemcpy(gpu.d_delta_mu, seed.delta_mu.data(), n * sizeof(float),
+                   cudaMemcpyHostToDevice);
+        cudaMemset(gpu.d_delta_var, 0, n * sizeof(float));
+    }
+#endif
+    std::vector<bool> flags;
+    for (auto& layer : layers) {
+        flags.push_back(layer->param_update);
+        layer->param_update = false;
+    }
+    try {
+        backward();
+    } catch (...) {
+        for (size_t i = 0; i < layers.size(); ++i)
+            layers[i]->param_update = flags[i];
+        throw;
+    }
+    for (size_t i = 0; i < layers.size(); ++i)
+        layers[i]->param_update = flags[i];
+
+    const size_t count = out.block_size * layers.front()->get_input_size();
+    pybind11::array_t<float> jacobian(count);
+#ifdef USE_CUDA
+    if (device == "cuda") {
+        auto& gpu = static_cast<DeltaStateCuda&>(*output_delta_z_buffer);
+        cudaMemcpy(jacobian.mutable_data(), gpu.d_delta_mu,
+                   count * sizeof(float), cudaMemcpyDeviceToHost);
+        return jacobian;
+    }
+#endif
+    std::copy_n(output_delta_z_buffer->delta_mu.begin(), count,
+                jacobian.mutable_data());
+    return jacobian;
+}
+
+pybind11::array_t<float> Sequential::add_output_variance(
+    pybind11::array_t<float,
+                      pybind11::array::c_style | pybind11::array::forcecast>
+        extra) {
+    if (!output_z_buffer) throw std::logic_error("Run a forward pass first.");
+    auto& out = *output_z_buffer;
+    const size_t n = out.block_size * out.actual_size * out.seq_len;
+    if (extra.size() != n)
+        throw std::invalid_argument("Output variance size mismatch.");
+    // get_outputs() synchronized these moments at the end of the forward pass.
+    for (size_t i = 0; i < n; ++i) {
+        out.var_a[i] += out.jcb[i] * out.jcb[i] * extra.data()[i];
+    }
+#ifdef USE_CUDA
+    if (device == "cuda") {
+        auto& gpu = static_cast<HiddenStateCuda&>(out);
+        cudaSetDevice(device_idx);
+        cudaMemcpy(gpu.d_var_a, out.var_a.data(), n * sizeof(float),
+                   cudaMemcpyHostToDevice);
+    }
+#endif
+    return pybind11::array_t<float>(n, out.var_a.data());
+}
+
+std::tuple<pybind11::array_t<float>, pybind11::array_t<float>>
+Sequential::get_output_deltas() {
+    if (!input_delta_z_buffer || !output_z_buffer)
+        throw std::logic_error("Run a forward pass in training mode first.");
+    auto& out = *output_z_buffer;
+    const size_t n = out.block_size * out.actual_size * out.seq_len;
+    auto& delta = *input_delta_z_buffer;
+    pybind11::array_t<float> dm(n), dv(n);
+#ifdef USE_CUDA
+    if (device == "cuda") {
+        auto& gpu = static_cast<DeltaStateCuda&>(delta);
+        cudaSetDevice(device_idx);
+        cudaMemcpy(dm.mutable_data(), gpu.d_delta_mu, n * sizeof(float),
+                   cudaMemcpyDeviceToHost);
+        cudaMemcpy(dv.mutable_data(), gpu.d_delta_var, n * sizeof(float),
+                   cudaMemcpyDeviceToHost);
+        return {dm, dv};
+    }
+#endif
+    std::copy_n(delta.delta_mu.begin(), n, dm.mutable_data());
+    std::copy_n(delta.delta_var.begin(), n, dv.mutable_data());
+    return {dm, dv};
+}
+
 std::unordered_map<int, std::tuple<std::vector<float>, std::vector<float>,
                                    std::vector<float>, std::vector<float>>>
 Sequential::get_lstm_states(int time_step)

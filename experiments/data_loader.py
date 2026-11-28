@@ -66,15 +66,26 @@ class TimeSeriesDataBuilder:
     # --- Data Processing Helpers ---
     @staticmethod
     def _load_data_from_csv(
-        data_file: str, col_to_use: Optional[List[int]] = None
+        data_file: str,
+        col_to_use: Optional[List[int]] = None,
+        *,
+        allow_single_column: bool = False,
     ) -> np.ndarray:
         """Load CSV -> 2D numpy (T, N). Skips the first row (header)."""
         try:
             df = pd.read_csv(
                 data_file, skiprows=1, delimiter=",", header=None, usecols=col_to_use
             )
-        except:
+        except ValueError:
+            # A shared datetime CSV can have a single column for all series.
+            if not allow_single_column:
+                raise
             df = pd.read_csv(data_file, skiprows=1, delimiter=",", header=None)
+            if df.shape[1] != 1:
+                raise
+        else:
+            if col_to_use is not None:
+                df = df.loc[:, col_to_use]
 
         return df.values
 
@@ -236,7 +247,7 @@ class TimeSeriesDataBuilder:
                 )
             X_all = self._load_data_from_csv(self.x_file, col_to_use=self.ts_to_use)
             DT_all = self._load_data_from_csv(
-                self.date_time_file, col_to_use=self.ts_to_use
+                self.date_time_file, col_to_use=self.ts_to_use, allow_single_column=True
             )
 
         if X_all.ndim == 1:
@@ -265,7 +276,7 @@ class TimeSeriesDataBuilder:
             ):
                 X_hist_all = self._load_data_from_csv(x_hist_path, col_to_use=self.ts_to_use)
                 DT_hist_all = self._load_data_from_csv(
-                    dt_hist_path, col_to_use=self.ts_to_use
+                    dt_hist_path, col_to_use=self.ts_to_use, allow_single_column=True
                 )
                 if DT_hist_all.shape[1] == 1 and X_hist_all.shape[1] > 1:
                     DT_hist_all = np.tile(
@@ -284,7 +295,9 @@ class TimeSeriesDataBuilder:
                 self.history_x_file, col_to_use=self.ts_to_use
             )
             DT_hist_all = self._load_data_from_csv(
-                self.history_date_time_file, col_to_use=self.ts_to_use
+                self.history_date_time_file,
+                col_to_use=self.ts_to_use,
+                allow_single_column=True,
             )
             if DT_hist_all.shape[1] == 1 and X_hist_all.shape[1] > 1:
                 DT_hist_all = np.tile(DT_hist_all.reshape(-1, 1), (1, X_hist_all.shape[1]))
@@ -309,6 +322,7 @@ class TimeSeriesDataBuilder:
             )
         self.series_ids = np.asarray(ts_indices, dtype=np.int32)
         self.raw_target_values = np.asarray(X_all, dtype=np.float32).copy()
+        self.target_start_indices = np.full(N, self.input_seq_len, dtype=np.intp)
 
         rolled_per_ts = []
         scaling_info_per_ts = []  # To store calculated (mu, sd) tuples
@@ -318,16 +332,20 @@ class TimeSeriesDataBuilder:
             xj, dtj = X_all[:, j], DT_all[:, j]
             xj, dtj = self._trim_trailing_nans(xj, dtj)
             if history_sources:
-                history_xj = np.concatenate(
-                    [x_hist_all[:, j] for x_hist_all, _ in history_sources], axis=0
-                )
-                history_dtj = np.concatenate(
-                    [dt_hist_all[:, j] for _, dt_hist_all in history_sources], axis=0
-                )
+                # Keep each split's padding out of the joined history.
+                history_parts = [
+                    self._trim_trailing_nans(values[:, j], dates[:, j])
+                    for values, dates in history_sources
+                ]
+                history_xj = np.concatenate([values for values, _ in history_parts])
+                history_dtj = np.concatenate([dates for _, dates in history_parts])
             else:
                 history_xj = None
                 history_dtj = None
+            split_length = len(xj)
             xj, dtj = self._prepend_history_context(xj, dtj, history_xj, history_dtj)
+            # Window zero predicts this row in raw_target_values.
+            self.target_start_indices[j] -= len(xj) - split_length
             series_idx = ts_indices[j]
             covs = self._time_covariates_from_datetime_column(dtj)
 
@@ -339,6 +357,11 @@ class TimeSeriesDataBuilder:
                 )
 
             if Xj.shape[0] == 0:
+                if self.scale_method == "standard" and (
+                    self.x_mean is None or self.x_std is None
+                ):
+                    missing_stats = np.full(self.num_features, np.nan, dtype=np.float32)
+                    scaling_info_per_ts.append((missing_stats, missing_stats.copy()))
                 continue
 
             if Xj.shape[1] != self.num_features:

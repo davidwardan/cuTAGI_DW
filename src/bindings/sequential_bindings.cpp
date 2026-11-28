@@ -85,6 +85,9 @@ void bind_sequential(pybind11::module_& m) {
         .def("load_state_dict", &Sequential::load_state_dict)
         .def("get_outputs", &Sequential::get_outputs)
         .def("get_outputs_smoother", &Sequential::get_outputs_smoother)
+        .def("input_sensitivity", &Sequential::input_sensitivity)
+        .def("add_output_variance", &Sequential::add_output_variance)
+        .def("get_output_deltas", &Sequential::get_output_deltas)
         .def("get_input_states", &Sequential::get_input_states)
         .def("get_norm_mean_var",
              [](Sequential& self) {

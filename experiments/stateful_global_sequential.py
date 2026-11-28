@@ -18,15 +18,15 @@ from experiments.utils import (
     prepare_data,
     build_model,
     prepare_input,
-    extract_embedding_deltas,
+    forecast_with_embeddings,
+    tied_embedding_deltas,
+    update_output_messages,
     extract_target_history,
     plot_series,
     plot_embeddings,
     bhattacharyya_distance_matrix,
     cosine_similarity_matrix,
     plot_similarity,
-    calculate_updates,
-    load_true_split_arrays,
     States,
     EarlyStopping,
     LookBackBuffer,
@@ -54,7 +54,13 @@ mpl.rcParams.update(
 )
 
 
-def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
+def train_model(
+    config,
+    experiment_name: Optional[str] = None,
+    wandb_run=None,
+    *,
+    train_embeddings: bool = True,
+):
 
     # Create output directory
     output_dir = f"out/{experiment_name}/"
@@ -66,6 +72,16 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
 
     # Prepare data loaders
     train_data, val_data, test_data = prepare_data(**config.prepare_data_kwargs())
+    window_len = config.window_len
+    covariate_window_mode = train_data.covariate_window_mode
+    carries_recurrent_state = not config.sequential_model or window_len == 1
+    forecast_batch_size = 1
+    if config.model.device == "cuda" and not carries_recurrent_state:
+        forecast_batch_size = config.data.loader.batch_size
+    recursive_val = config.forecasting.recursive_val
+    recursive_test = config.forecasting.recursive_test
+    val_batch_size = 1 if recursive_val else forecast_batch_size
+    test_batch_size = 1 if recursive_test else forecast_batch_size
 
     # Embeddings
     embedding_dir = os.path.join(output_dir, "embeddings")
@@ -118,9 +134,10 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
         sequential_model=config.model.sequential_model,
     )
 
-    # Enable input state updates only if embeddings are being used
-    if embeddings is not None:
-        net.input_state_update = True
+    update_embeddings = train_embeddings and embeddings is not None
+    flatten_window = not carries_recurrent_state and not config.model.hidden_sizes
+    tied_size = config.total_embedding_size if not carries_recurrent_state else 0
+    net.input_state_update = update_embeddings or bool(tied_size)
 
     # Initalize states
     train_states = States(
@@ -185,7 +202,7 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
 
         # Initialize look-back buffer and LSTM state container
         look_back_buffer = LookBackBuffer(
-            input_seq_len=config.window_len,
+            input_seq_len=window_len,
             nb_ts=config.data.loader.nb_ts,
         )
 
@@ -229,12 +246,14 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
                 look_back_var=None,
                 indices=ts_id,
                 embeddings=embeddings,  # Pass the object directly
-                input_seq_len=config.data.loader.input_seq_len,
+                input_seq_len=window_len,
                 sequential_model=config.model.sequential_model,
             )
 
             # Feedforward
-            m_pred, v_pred = net(x, var_x)
+            m_pred, v_pred, covariance = forecast_with_embeddings(
+                net, x, var_x, tied_size, flatten_window
+            )
             # Specific to AGVI
             if config.use_AGVI:
                 flat_m = np.ravel(m_pred)
@@ -264,44 +283,21 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
                 time_step=time_steps,
             )
 
-            # Update
-            m_post, v_post = calculate_updates(
-                net,
-                output_updater,
-                m_pred,
-                v_pred,
-                y.flatten(),
-                use_AGVI=config.use_AGVI,
-                var_y=var_y,
-            )
+            update_output_messages(net, output_updater, y.flatten(), config.use_AGVI, var_y)
+            if update_embeddings and tied_size:
+                dm, dv = tied_embedding_deltas(covariance, *net.get_output_deltas())
 
-            # Update embeddings if used
-            if embeddings is not None:
-                mu_delta, var_delta = net.get_input_states()
-
-                var_x_flat = var_x.reshape(-1)
-                mu_delta = mu_delta.reshape(-1) * var_x_flat
-                var_delta = var_x_flat * var_delta.reshape(-1) * var_x_flat
-
-                mu_delta = mu_delta.reshape(B, -1)
-                var_delta = var_delta.reshape(B, -1)
-
-                # Get the slice corresponding to all embeddings
-                total_emb_size = config.total_embedding_size
-                mu_delta_slice, var_delta_slice = extract_embedding_deltas(
-                    mu_delta=mu_delta,
-                    var_delta=var_delta,
-                    input_seq_len=config.data.loader.input_seq_len,
-                    total_emb_size=total_emb_size,
-                    sequential_model=config.model.sequential_model,
-                )
-
-                # Update embeddings
-                embeddings.update(
-                    indices,
-                    mu_delta_slice,
-                    var_delta_slice,
-                )
+            net.backward()
+            net.step()
+            if update_embeddings:
+                if not tied_size:
+                    # Single occurrence: the native backward messages are diagonal.
+                    input_dm, input_dv = net.get_input_states()
+                    size = config.total_embedding_size
+                    prior = var_x.reshape(B, -1)[:, -size:]
+                    dm = input_dm.reshape(B, -1)[:, -size:] * prior
+                    dv = input_dv.reshape(B, -1)[:, -size:] * prior**2
+                embeddings.update(indices, dm, dv)
 
             # reset LSTM states
             net.reset_lstm_states()
@@ -313,7 +309,9 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
         )
 
         # Validation
-        net.eval()
+        # Tied-input sensitivities use cached gates during inference.
+        if not tied_size:
+            net.eval()
         m_preds = []
         std_preds = []
         y_trues = []
@@ -323,8 +321,8 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
 
         val_batch_iter = BatchLoader.create_data_loader(
             dataset=val_data.dataset,
-            order_mode="by_series",
-            batch_size=1,
+            order_mode="by_window" if val_batch_size > 1 else "by_series",
+            batch_size=val_batch_size,
             shuffle=False,
         )
 
@@ -334,6 +332,8 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
             B = x.shape[0]
             indices = ts_id
             time_steps = w_id
+            if carries_recurrent_state and time_steps[0] == 0:
+                net.reset_lstm_states()
 
             # prepare obsevation noise matrix
             if not config.use_AGVI:
@@ -343,13 +343,10 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
                     dtype=np.float32,
                 )
 
-            # prepare look_back buffer
-            # Filter out padded indices (-1) before checking initialization status
-            valid_indices_for_init = [i for i in indices if i != -1]
-            if any(
-                look_back_buffer.needs_initialization[i] for i in valid_indices_for_init
-            ):
-                initial_mu = extract_target_history(x, config.window_len)
+            if recursive_val and look_back_buffer.needs_initialization[indices[0]]:
+                initial_mu = extract_target_history(
+                    x, window_len, covariate_window_mode
+                )
                 look_back_buffer.initialize(
                     initial_mu=initial_mu,
                     initial_var=np.zeros_like(initial_mu, dtype=np.float32),
@@ -358,22 +355,21 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
 
             # prepare input
             x, var_x = prepare_input(
-                x=x,
+                x=x.copy() if recursive_val else x,
                 var_x=None,
-                look_back_mu=(
-                    look_back_buffer.mu if config.forecasting.recursive_val else None
-                ),
-                look_back_var=(
-                    look_back_buffer.var if config.forecasting.recursive_val else None
-                ),
+                look_back_mu=look_back_buffer.mu if recursive_val else None,
+                look_back_var=look_back_buffer.var if recursive_val else None,
                 indices=indices,
                 embeddings=embeddings,  # Pass the object directly
-                input_seq_len=config.data.loader.input_seq_len,
+                input_seq_len=window_len,
                 sequential_model=config.model.sequential_model,
+                covariate_window_mode=covariate_window_mode,
             )
 
             # Feedforward
-            m_pred, v_pred = net(x, var_x)
+            m_pred, v_pred, _ = forecast_with_embeddings(
+                net, x, var_x, tied_size, flatten_window
+            )
 
             # Specific to AGVI
             if config.use_AGVI:
@@ -404,18 +400,12 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
                 time_step=time_steps,
             )
 
-            # Where y is available use y otherwuse use m_pred
-            # y_lookback = np.where(np.isnan(y.flatten()), m_post, y.flatten())
-            # v_lookback = np.where(np.isnan(y.flatten()), v_post, 0.0)
-            y_lookback = m_pred.copy()
-            v_lookback = v_pred.copy()
-
-            # Update look_back buffer
-            look_back_buffer.update(
-                new_mu=y_lookback.reshape(B, -1),
-                new_var=v_lookback.reshape(B, -1),
-                indices=indices,
-            )
+            if recursive_val:
+                look_back_buffer.update(
+                    new_mu=m_pred.reshape(B, -1),
+                    new_var=v_pred.reshape(B, -1),
+                    indices=indices,
+                )
 
         # End of epoch
         net.reset_lstm_states()
@@ -510,15 +500,16 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
             embeddings.save(os.path.join(embedding_dir, "embeddings_final.npz"))
 
     # --- Testing ---
-    net.eval()
+    if not tied_size:
+        net.eval()
 
     # reset look-back buffer
     look_back_buffer.reset()
 
     test_batch_iter = BatchLoader.create_data_loader(
         dataset=test_data.dataset,
-        order_mode="by_series",
-        batch_size=1,
+        order_mode="by_window" if test_batch_size > 1 else "by_series",
+        batch_size=test_batch_size,
         shuffle=False,
     )
 
@@ -536,18 +527,18 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
             )
 
         # rolling window mechanism for traffic and electricity datasets
-        if config.forecasting.rolling_window:
-            for i, ts_index in enumerate(indices):
-                if time_steps[i] % config.forecasting.rolling_window_size == 0:
-                    look_back_buffer.needs_initialization[ts_index] = True
+        rolling_origin = (
+            config.forecasting.rolling_window
+            and (recursive_test or carries_recurrent_state)
+            and time_steps[0] % config.forecasting.rolling_window_size == 0
+        )
+        if recursive_test and rolling_origin:
+            look_back_buffer.needs_initialization[indices[0]] = True
+        if carries_recurrent_state and (time_steps[0] == 0 or rolling_origin):
+            net.reset_lstm_states()
 
-        # prepare look_back buffer
-        # Filter out padded indices (-1) before checking initialization status
-        valid_indices_for_init = [i for i in indices if i != -1]
-        if any(
-            look_back_buffer.needs_initialization[i] for i in valid_indices_for_init
-        ):
-            initial_mu = extract_target_history(x, config.window_len)
+        if recursive_test and look_back_buffer.needs_initialization[indices[0]]:
+            initial_mu = extract_target_history(x, window_len, covariate_window_mode)
             look_back_buffer.initialize(
                 initial_mu=initial_mu,
                 initial_var=np.zeros_like(initial_mu, dtype=np.float32),
@@ -556,22 +547,21 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
 
         # prepare input
         x, var_x = prepare_input(
-            x=x,
+            x=x.copy() if recursive_test else x,
             var_x=None,
-            look_back_mu=(
-                look_back_buffer.mu if config.forecasting.recursive_test else None
-            ),
-            look_back_var=(
-                look_back_buffer.var if config.forecasting.recursive_test else None
-            ),
+            look_back_mu=look_back_buffer.mu if recursive_test else None,
+            look_back_var=look_back_buffer.var if recursive_test else None,
             indices=indices,
             embeddings=embeddings,  # Pass the object directly
-            input_seq_len=config.data.loader.input_seq_len,
+            input_seq_len=window_len,
             sequential_model=config.model.sequential_model,
+            covariate_window_mode=covariate_window_mode,
         )
 
         # Feedforward
-        m_pred, v_pred = net(x, var_x)
+        m_pred, v_pred, _ = forecast_with_embeddings(
+            net, x, var_x, tied_size, flatten_window
+        )
 
         # Specific to AGVI
         if config.use_AGVI:
@@ -592,39 +582,25 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
             time_step=time_steps,
         )
 
-        # Where y is available use y otherwuse use m_pred
-        # y_lookback = np.where(np.isnan(y.flatten()), m_post, y.flatten())
-        # v_lookback = np.where(np.isnan(y.flatten()), v_post, 0.0)
-        y_lookback = m_pred.copy()
-        v_lookback = v_pred.copy()
-
-        # Update look_back buffer
-        look_back_buffer.update(
-            new_mu=y_lookback.reshape(B, -1),
-            new_var=v_lookback.reshape(B, -1),
-            indices=indices,
-        )
+        if recursive_test:
+            look_back_buffer.update(
+                new_mu=m_pred.reshape(B, -1),
+                new_var=v_pred.reshape(B, -1),
+                indices=indices,
+            )
 
     # Run over each time series and re_scale it
     if config.data.loader.scale_method == "standard":
-        for i in range(config.data.loader.nb_ts):
-
-            if i not in config.ts_to_use:
-                continue
-
-            i = config.ts_to_use.index(i)
-
-            # get mean and std
-            mean = train_data.x_mean[i][0]
-            std = train_data.x_std[i][0]
-
-            # re-scale
-            train_states.mu[i] = normalizer.unstandardize(train_states.mu[i], mean, std)
-            train_states.std[i] = normalizer.unstandardize_std(train_states.std[i], std)
-            val_states.mu[i] = normalizer.unstandardize(val_states.mu[i], mean, std)
-            val_states.std[i] = normalizer.unstandardize_std(val_states.std[i], std)
-            test_states.mu[i] = normalizer.unstandardize(test_states.mu[i], mean, std)
-            test_states.std[i] = normalizer.unstandardize_std(test_states.std[i], std)
+        for column, series_id in enumerate(train_data.series_ids):
+            mean = train_data.x_mean[column][0]
+            std = train_data.x_std[column][0]
+            for states in (train_states, val_states, test_states):
+                states.mu[series_id] = normalizer.unstandardize(
+                    states.mu[series_id], mean, std
+                )
+                states.std[series_id] = normalizer.unstandardize_std(
+                    states.std[series_id], std
+                )
 
     # Save results
     np.savez(
@@ -644,6 +620,25 @@ def train_model(config, experiment_name: Optional[str] = None, wandb_run=None):
     )
 
 
+def _forecast_metrics(stand_true, stand_pred, stand_std, y_true, y_pred, pred_std):
+    if not y_true.size:
+        return (np.nan,) * 5
+    valid_std = np.isfinite(stand_std) & (stand_std > 0)
+    log_lik = p90 = np.nan
+    if valid_std.any():
+        log_lik = metric.log_likelihood(
+            stand_pred[valid_std], stand_true[valid_std], stand_std[valid_std]
+        )
+        p90 = metric.Np90(y_true[valid_std], y_pred[valid_std], pred_std[valid_std])
+    return (
+        metric.rmse(stand_pred, stand_true),
+        log_lik,
+        metric.mae(stand_pred, stand_true),
+        metric.Np50(y_true, y_pred),
+        p90,
+    )
+
+
 def eval_model(
     config,
     experiment_name: Optional[str] = None,
@@ -655,41 +650,24 @@ def eval_model(
 
     input_dir = Path(f"out/{experiment_name}/")
 
-    train_states = np.load(input_dir / "train_states.npz")
-    val_states = np.load(input_dir / "val_states.npz")
-    test_states = np.load(input_dir / "test_states.npz")
-    true_train, true_val, true_test = load_true_split_arrays(
-        **config.true_split_kwargs()
-    )
+    data_kwargs = config.prepare_data_kwargs()
+    data_kwargs["plot_distributions"] = False
+    split_data = prepare_data(**data_kwargs)
+    train_data = split_data[0]
+    split_states = []
+    for name, data in zip(("train", "val", "test"), split_data):
+        with np.load(input_dir / f"{name}_states.npz") as states:
+            split_states.append((data, states["mu"], states["std"]))
 
-    def _trim_trailing_nans(x: np.ndarray):
-        """Trim padded trailing NaNs in the *target* series, keep the same cut for datetime."""
-        x = np.asarray(x)
-        if x.ndim > 1:
-            x = x.reshape(-1)
-        if x.size == 0:
-            return x.astype(np.float32)
-        valid = ~np.isnan(x)
-        if not np.any(valid):
-            return np.array([], dtype=np.float32)
-        last = np.where(valid)[0][-1]
-        x = x[: last + 1]
-        return x.astype(np.float32)
+    def series_forecast(data, state_mu, state_std, column, series_id):
+        target_start = data.target_start_indices[column]
+        y_true = data.raw_target_values[target_start:, column]
+        observed = np.flatnonzero(~np.isnan(y_true))
+        count = observed[-1] + 1 if observed.size else 0
+        return y_true[:count], state_mu[series_id, :count], state_std[series_id, :count]
 
-    # create placehoders for metrics per series
-    test_rmse_list = []
-    test_log_lik_list = []
-    test_mae_list = []
-    test_p50_list = []
-    test_p90_list = []
-
-    # create placeholders for global (micro) metrics
-    all_stand_y_true = []
-    all_stand_y_pred = []
-    all_stand_s_pred = []
-    all_yt_test = []
-    all_ypred_test = []
-    all_spred_test = []
+    test_metrics = []
+    all_test_values = []
 
     # create wandb metrics to log
     if wandb_run is not None:
@@ -699,57 +677,35 @@ def eval_model(
         wandb_run.define_metric("p50", summary="last")
         wandb_run.define_metric("p90", summary="last")
 
-    # Iterate over each time series and calculate metrics
-    train_offset = config.split_target_offset("train")
-    val_offset = config.split_target_offset("val")
-    test_offset = config.split_target_offset("test")
-
-    for i in tqdm(config.ts_to_use, desc="Evaluating series"):
-
-        i = config.ts_to_use.index(i)
-
-        # Get true values
-        yt_train, yt_val, yt_test = (
-            _trim_trailing_nans(true_train[train_offset:, i]),
-            _trim_trailing_nans(true_val[val_offset:, i]),
-            _trim_trailing_nans(true_test[test_offset:, i]),
+    for column, series_id in enumerate(
+        tqdm(train_data.series_ids, desc="Evaluating series")
+    ):
+        yt, ypred, spred = zip(
+            *(series_forecast(*split, column, series_id) for split in split_states)
         )
-        yt_full = np.concatenate([yt_train, yt_val, yt_test])
-
-        # get expected value
-        ypred_train = train_states["mu"][i][: len(yt_train)]
-        ypred_val = val_states["mu"][i][: len(yt_val)]
-        ypred_test = test_states["mu"][i][: len(yt_test)]
-        ypred_full = np.concatenate([ypred_train, ypred_val, ypred_test])
-
-        # get std
-        spred_train = train_states["std"][i][: len(yt_train)]
-        spred_val = val_states["std"][i][: len(yt_val)]
-        spred_test = test_states["std"][i][: len(yt_test)]
-        spred_full = np.concatenate([spred_train, spred_val, spred_test])
-
-        # Store split indices
-        val_test_indices = (len(yt_train), len(yt_train) + len(yt_val))
+        yt_test, ypred_test, spred_test = yt[-1], ypred[-1], spred[-1]
 
         # Forecast Plotting
         if config.evaluation.eval_plots:
             plot_series(
-                ts_idx=i,
-                y_true=yt_full,
-                y_pred=ypred_full,
-                s_pred=spred_full,
+                ts_idx=series_id,
+                y_true=np.concatenate(yt),
+                y_pred=np.concatenate(ypred),
+                s_pred=np.concatenate(spred),
                 out_dir=input_dir / "figures",
-                val_test_indices=val_test_indices,
+                val_test_indices=(len(yt[0]), len(yt[0]) + len(yt[1])),
                 std_factor=1,
             )
 
         # Metrics
         if config.evaluation.eval_metrics:
-
-            # Standardize test with training mean and std
+            valid = np.isfinite(yt_test) & np.isfinite(ypred_test)
+            yt_test = yt_test[valid]
+            ypred_test = ypred_test[valid]
+            spred_test = spred_test[valid]
             if config.data.loader.scale_method == "standard":
-                train_mean = np.nanmean(yt_train)
-                train_std = np.nanstd(yt_train)
+                train_mean = train_data.x_mean[column][0]
+                train_std = train_data.x_std[column][0]
             else:
                 # manual standardization
                 train_mean = 0.0
@@ -759,96 +715,41 @@ def eval_model(
             stand_y_pred = normalizer.standardize(ypred_test, train_mean, train_std)
             stand_s_pred = normalizer.standardize_std(spred_test, train_std)
 
-            # metrics in standardized space
-            test_rmse = metric.rmse(stand_y_pred, stand_y_true)
-            test_log_lik = metric.log_likelihood(
-                stand_y_pred, stand_y_true, stand_s_pred
+            test_values = (
+                stand_y_true,
+                stand_y_pred,
+                stand_s_pred,
+                yt_test,
+                ypred_test,
+                spred_test,
             )
-            test_mae = metric.mae(stand_y_pred, stand_y_true)
-
-            # metrics in original space (but normalized)
-            test_p50 = metric.Np50(yt_test, ypred_test)
-            test_p90 = metric.Np90(yt_test, ypred_test, spred_test)
-
-            # Append to lists
-            test_rmse_list.append(test_rmse)
-            test_log_lik_list.append(test_log_lik)
-            test_mae_list.append(test_mae)
-            test_p50_list.append(test_p50)
-            test_p90_list.append(test_p90)
-
-            # Accumulate for micro-average
-            all_stand_y_true.append(stand_y_true)
-            all_stand_y_pred.append(stand_y_pred)
-            all_stand_s_pred.append(stand_s_pred)
-            all_yt_test.append(yt_test)
-            all_ypred_test.append(ypred_test)
-            all_spred_test.append(spred_test)
+            test_metrics.append(_forecast_metrics(*test_values))
+            all_test_values.append(test_values)
 
     # Calculate overall metrics
     if config.evaluation.eval_metrics:
-        # Macro averages
-        macro_rmse = np.nanmean(test_rmse_list)
-        macro_log_lik = np.nanmean(test_log_lik_list)
-        macro_mae = np.nanmean(test_mae_list)
-        macro_p50 = np.nanmean(test_p50_list)
-        macro_p90 = np.nanmean(test_p90_list)
-
-        # Micro averages
-        # Concatenate all arrays
-        full_stand_y_true = np.concatenate(all_stand_y_true)
-        full_stand_y_pred = np.concatenate(all_stand_y_pred)
-        full_stand_s_pred = np.concatenate(all_stand_s_pred)
-        full_yt_test = np.concatenate(all_yt_test)
-        full_ypred_test = np.concatenate(all_ypred_test)
-        full_spred_test = np.concatenate(all_spred_test)
-
-        # Calculate metrics on the full concatenated arrays
-        micro_rmse = metric.rmse(full_stand_y_pred, full_stand_y_true)
-        micro_log_lik = metric.log_likelihood(
-            full_stand_y_pred, full_stand_y_true, full_stand_s_pred
+        macro = np.ma.masked_invalid(test_metrics).mean(axis=0).filled(np.nan)
+        micro = _forecast_metrics(
+            *(np.concatenate(values) for values in zip(*all_test_values))
         )
-        micro_mae = metric.mae(full_stand_y_pred, full_stand_y_true)
-        micro_p50 = metric.Np50(full_yt_test, full_ypred_test)
-        micro_p90 = metric.Np90(full_yt_test, full_ypred_test, full_spred_test)
 
         # save metrics to a table per series and overall
         with open(input_dir / "evaluation_metrics.txt", "w") as f:
             f.write("Series_ID,RMSE,LogLik,MAE,P50,P90\n")
-            for i in config.ts_to_use:
-                i = config.ts_to_use.index(i)
-
-                f.write(
-                    f"{config.ts_to_use[i]},{test_rmse_list[i]:.4f},{test_log_lik_list[i]:.4f},"
-                    f"{test_mae_list[i]:.4f},{test_p50_list[i]:.4f},"
-                    f"{test_p90_list[i]:.4f}\n"
-                )
-            f.write(
-                f"Macro_Average,{macro_rmse:.4f},{macro_log_lik:.4f},"
-                f"{macro_mae:.4f},{macro_p50:.4f},"
-                f"{macro_p90:.4f}\n"
-            )
-            f.write(
-                f"Micro_Average,{micro_rmse:.4f},{micro_log_lik:.4f},"
-                f"{micro_mae:.4f},{micro_p50:.4f},"
-                f"{micro_p90:.4f}\n"
-            )
-
-        overall_metrics_payload = {
-            "rmse": macro_rmse,
-            "mae": macro_mae,
-            "log_lik": macro_log_lik,
-            "p50": macro_p50,
-            "p90": macro_p90,
-            "micro_rmse": micro_rmse,
-            "micro_mae": micro_mae,
-            "micro_log_lik": micro_log_lik,
-            "micro_p50": micro_p50,
-            "micro_p90": micro_p90,
-        }
+            for label, values in zip(
+                [*train_data.series_ids, "Macro_Average", "Micro_Average"],
+                [*test_metrics, macro, micro],
+            ):
+                scores = ",".join(f"{value:.4f}" for value in values)
+                f.write(f"{label},{scores}\n")
 
         if wandb_run is not None:
-            log_data(overall_metrics_payload, wandb_run=wandb_run)
+            metric_names = ("rmse", "log_lik", "mae", "p50", "p90")
+            payload = dict(zip(metric_names, macro))
+            payload.update(
+                {f"micro_{name}": value for name, value in zip(metric_names, micro)}
+            )
+            log_data(payload, wandb_run=wandb_run)
 
     # Embedding plots
     if config.total_embedding_size > 0:
@@ -860,10 +761,10 @@ def eval_model(
                 start_data = np.load(embedding_dir / "embeddings_start.npz")
                 final_data = np.load(embedding_dir / "embeddings_final.npz")
 
-                start_embeddings_mu = start_data["mu"]
-                start_embeddings_var = start_data["var"]
-                final_embeddings_mu = final_data["mu"]
-                final_embeddings_var = final_data["var"]
+                start_embeddings_mu = start_data["mu"][config.ts_to_use]
+                start_embeddings_var = start_data["var"][config.ts_to_use]
+                final_embeddings_mu = final_data["mu"][config.ts_to_use]
+                final_embeddings_var = final_data["var"][config.ts_to_use]
 
                 # Labels for standard embeddings are the time series IDs
                 labels = [str(ts_id) for ts_id in config.ts_to_use]
@@ -903,14 +804,14 @@ def eval_model(
                 if config.evaluation.embed_plots:
                     plot_embeddings(
                         start_embeddings_mu,
-                        config.data.loader.nb_ts,
+                        len(labels),
                         input_dir,
                         "embeddings/embeddings_mu_pca_start.svg",
                         labels=labels,
                     )
                     plot_embeddings(
                         final_embeddings_mu,
-                        config.data.loader.nb_ts,
+                        len(labels),
                         input_dir,
                         "embeddings/embeddings_mu_pca_final.svg",
                         labels=labels,
@@ -1102,7 +1003,7 @@ def eval_model(
 
                 # Initialize stitched matrices
                 mu_stitched_start = np.zeros(
-                    (config.data.loader.nb_ts, config.total_embedding_size),
+                    (len(config.ts_to_use), config.total_embedding_size),
                     dtype=np.float32,
                 )
                 var_stitched_start = np.zeros_like(mu_stitched_start)
@@ -1179,14 +1080,14 @@ def eval_model(
                     # Plot PCA
                     plot_embeddings(
                         mu_stitched_start,
-                        config.data.loader.nb_ts,
+                        len(labels),
                         input_dir,
                         "embeddings/embeddings_mu_pca_start_stitched.svg",
                         labels=labels,
                     )
                     plot_embeddings(
                         mu_stitched_final,
-                        config.data.loader.nb_ts,
+                        len(labels),
                         input_dir,
                         "embeddings/embeddings_mu_pca_final_stitched.svg",
                         labels=labels,
@@ -1253,7 +1154,11 @@ def main(Train=True, Eval=True, log_wandb=False):
             )
 
             config.seed = seed
-            config.model.device = "cuda" if cuda.is_available() else "cpu"
+            try:
+                config.model.device = "cuda" if cuda.is_available() else "cpu"
+            except RuntimeError as error:
+                print(f"CUDA availability check failed ({error}). Using CPU.")
+                config.model.device = "cpu"
             config.data.paths.x_train = f"data/hq/{exp}/split_train_values.csv"
             config.data.paths.dates_train = f"data/hq/{exp}/split_train_datetimes.csv"
             config.data.loader.order_mode = "shuffled_filtered"  # forced
