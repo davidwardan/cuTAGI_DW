@@ -67,9 +67,10 @@ rescaled so $\operatorname{tr}(\sum_k \pi_k(\mathbf{C}_k+\bm{m}_k\bm{m}_k^{\inte
 
 \begin{table}[htbp]
 \centering
-\fontsize{6.6pt}{7.6pt}\selectfont
-\setlength{\tabcolsep}{2.4pt}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
 \caption{Hierarchical Gaussian Mixture Prior (EM+GMM) and EKF+Laplace upgrade (EM+GMM EKF), 5 seeds.}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -84,7 +85,8 @@ Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & 
  & \textbf{EM+GMM} & \textbf{$0.670\pm0.043$} & \textbf{$0.620\pm0.062$} & \textbf{$0.775\pm0.092$} & \textbf{$0.038\pm0.699$} & \textbf{$3.62\pm0.92$} & \textbf{$0.437\pm0.027$} & \textbf{$0.470\pm0.054$} & \textbf{$-0.682\pm0.120$} & \textbf{$0.254\pm0.023$} \\
  & \textbf{EM+GMM (EKF)} & \textbf{$0.615\pm0.053$} & \textbf{$0.596\pm0.094$} & \textbf{$0.856\pm0.036$} & \textbf{$0.586\pm0.077$} & \textbf{$3.69\pm0.89$} & \textbf{$0.441\pm0.030$} & \textbf{$0.439\pm0.046$} & \textbf{$-0.596\pm0.100$} & \textbf{$0.236\pm0.020$} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[htbp]

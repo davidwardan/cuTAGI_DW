@@ -67,9 +67,10 @@ Two defects persist. First, the fixed isotropic prior leaves all eight dimension
 
 \begin{table}[htbp]
 \centering
-\fontsize{6.6pt}{7.6pt}\selectfont
-\setlength{\tabcolsep}{2.4pt}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
 \caption{Alternating EM (isotropic prior) vs.\ Online Diagonal, Post-Hoc, and EB arms (mean $\pm$ SD, 5 seeds).}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -84,7 +85,8 @@ Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & 
  & \textbf{EM full} & \textbf{$0.683\pm0.075$} & \textbf{$0.646\pm0.041$} & \textbf{$0.806\pm0.114$} & \textbf{$0.238\pm0.089$} & \textbf{$4.65\pm0.48$} & \textbf{$0.439\pm0.025$} & \textbf{$0.468\pm0.048$} & \textbf{$-0.671\pm0.104$} & \textbf{$0.254\pm0.021$} \\
  & EM+EB & $0.683\pm0.083$ & $0.670\pm0.066$ & $0.744\pm0.107$ & $0.013\pm0.426$ & $3.26\pm0.31$ & $0.437\pm0.025$ & $0.470\pm0.048$ & $-0.680\pm0.106$ & $0.255\pm0.021$ \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[htbp]

@@ -100,16 +100,18 @@ def results_table(arms: list[str], highlight: list[str], caption: str) -> str:
             rows.append(r"\midrule")
     return rf"""\begin{{table}}[htbp]
 \centering
-\fontsize{{6.6pt}}{{7.6pt}}\selectfont
-\setlength{{\tabcolsep}}{{2.4pt}}
+\scriptsize
+\setlength{{\tabcolsep}}{{2.6pt}}
 \caption{{{caption}}}
+\resizebox{{\linewidth}}{{!}}{{%
 \begin{{tabular}}{{llccccccccc}}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
 \midrule
 {chr(10).join(rows)}
 \bottomrule
-\end{{tabular}}
+\end{{tabular}}%
+}}
 \end{{table}}
 """
 

@@ -65,9 +65,10 @@ Trace-normalized EB shrinkage cuts effective rank immediately ($6.52 \to 5.21$ o
 
 \begin{table}[htbp]
 \centering
-\fontsize{6.6pt}{7.6pt}\selectfont
-\setlength{\tabcolsep}{2.4pt}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
 \caption{Trace-Normalized Empirical-Bayes Prior (EM+EB) and Sequential EKF+Laplace upgrade (EM+EB EKF), 5 seeds.}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -82,7 +83,8 @@ Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & 
  & \textbf{EM+EB} & \textbf{$0.683\pm0.083$} & \textbf{$0.670\pm0.066$} & \textbf{$0.744\pm0.107$} & \textbf{$0.013\pm0.426$} & \textbf{$3.26\pm0.31$} & \textbf{$0.437\pm0.025$} & \textbf{$0.470\pm0.048$} & \textbf{$-0.680\pm0.106$} & \textbf{$0.255\pm0.021$} \\
  & \textbf{EM+EB (EKF)} & \textbf{$0.681\pm0.082$} & \textbf{$0.688\pm0.061$} & \textbf{$0.825\pm0.081$} & \textbf{$0.526\pm0.052$} & \textbf{$3.26\pm0.34$} & \textbf{$0.437\pm0.026$} & \textbf{$0.433\pm0.041$} & \textbf{$-0.583\pm0.087$} & \textbf{$0.234\pm0.018$} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[htbp]

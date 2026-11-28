@@ -70,9 +70,10 @@ Three weaknesses cap its representation quality. First, updating weights and IDs
 
 \begin{table}[htbp]
 \centering
-\fontsize{6.6pt}{7.6pt}\selectfont
-\setlength{\tabcolsep}{2.4pt}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
 \caption{Online Diagonal TAGI vs.\ No-ID control and upgraded EM arms (mean $\pm$ SD, 5 seeds).}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -87,7 +88,8 @@ Dynamical & No ID & --- & --- & --- & --- & --- & $0.508\pm0.031$ & $0.519\pm0.0
  & EM+EB (EKF) & $0.681\pm0.082$ & $0.688\pm0.061$ & $0.825\pm0.081$ & $0.526\pm0.052$ & $3.26\pm0.34$ & $0.437\pm0.026$ & $0.433\pm0.041$ & $-0.583\pm0.087$ & $0.234\pm0.018$ \\
  & 2-Stage EB & $0.669\pm0.036$ & $0.697\pm0.044$ & $0.856\pm0.068$ & $0.515\pm0.103$ & $3.39\pm0.54$ & $0.444\pm0.030$ & $0.438\pm0.039$ & $-0.599\pm0.089$ & $0.239\pm0.019$ \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[htbp]

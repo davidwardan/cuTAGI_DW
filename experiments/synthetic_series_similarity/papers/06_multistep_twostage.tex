@@ -58,9 +58,10 @@ Multi-step supervision drives the largest neural similarity gains on both regime
 
 \begin{table}[htbp]
 \centering
-\fontsize{6.6pt}{7.6pt}\selectfont
-\setlength{\tabcolsep}{2.4pt}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
 \caption{Multi-Step (H=6) and Two-Stage Decoupled 1-Step arms vs.\ Online Diagonal baseline (mean $\pm$ SD, 5 seeds).}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -77,7 +78,8 @@ Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & 
  & \textbf{2-Stage EB} & \textbf{$0.669\pm0.036$} & \textbf{$0.697\pm0.044$} & \textbf{$0.856\pm0.068$} & \textbf{$0.515\pm0.103$} & \textbf{$3.39\pm0.54$} & \textbf{$0.444\pm0.030$} & \textbf{$0.438\pm0.039$} & \textbf{$-0.599\pm0.089$} & \textbf{$0.239\pm0.019$} \\
  & \textbf{2-Stage GMM} & \textbf{$0.655\pm0.036$} & \textbf{$0.672\pm0.045$} & \textbf{$0.863\pm0.098$} & \textbf{$0.455\pm0.180$} & \textbf{$3.01\pm0.62$} & \textbf{$0.451\pm0.036$} & \textbf{$0.437\pm0.038$} & \textbf{$-0.596\pm0.080$} & \textbf{$0.238\pm0.019$} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[htbp]

@@ -66,9 +66,10 @@ Coupling the personalized TAGI backward pass with closed-form hierarchical EB do
 
 \begin{table}[htbp]
 \centering
-\fontsize{6.6pt}{7.6pt}\selectfont
-\setlength{\tabcolsep}{2.4pt}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
 \caption{Zero-hyperparameter HBL-TAGI vs.\ prior best neural arms and analytical Cycle PCA (mean $\pm$ SD, 5 seeds).}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -89,7 +90,8 @@ Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & 
  & \textbf{HBL-TAGI (Factor)} & \textbf{$0.715\pm0.037$} & \textbf{$0.760\pm0.053$} & \textbf{$0.887\pm0.036$} & \textbf{$0.741\pm0.066$} & \textbf{$6.86\pm0.47$} & \textbf{$0.435\pm0.026$} & \textbf{$0.424\pm0.041$} & \textbf{$-0.555\pm0.090$} & \textbf{$0.229\pm0.018$} \\
  & Cycle PCA & $-0.002\pm0.021$ & $-0.015\pm0.032$ & $0.200\pm0.072$ & $-0.058\pm0.027$ & $3.33\pm0.22$ & $1.114\pm0.049$ & $1.119\pm0.049$ & $-1.535\pm0.044$ & $0.632\pm0.028$ \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[htbp]

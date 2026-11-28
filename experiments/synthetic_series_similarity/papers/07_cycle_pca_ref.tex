@@ -66,9 +66,10 @@ On \texttt{dynamical\_response}, independent exogenous forcing removes calendar 
 
 \begin{table}[htbp]
 \centering
-\fontsize{6.6pt}{7.6pt}\selectfont
-\setlength{\tabcolsep}{2.4pt}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
 \caption{Analytical Repeated-Cycle PCA vs.\ neural cuTAGI embedding methods (mean $\pm$ SD, 5 seeds).}
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{llccccccccc}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & S-RMSE & U-RMSE & U-LL & U-CRPS \\
@@ -83,7 +84,8 @@ Dynamical & Online diag & $0.654\pm0.082$ & $0.652\pm0.056$ & $0.850\pm0.078$ & 
  & 2-Stage EB & $0.669\pm0.036$ & $0.697\pm0.044$ & $0.856\pm0.068$ & $0.515\pm0.103$ & $3.39\pm0.54$ & $0.444\pm0.030$ & $0.438\pm0.039$ & $-0.599\pm0.089$ & $0.239\pm0.019$ \\
  & \textbf{Cycle PCA} & \textbf{$-0.002\pm0.021$} & \textbf{$-0.015\pm0.032$} & \textbf{$0.200\pm0.072$} & \textbf{$-0.058\pm0.027$} & \textbf{$3.33\pm0.22$} & \textbf{$1.114\pm0.049$} & \textbf{$1.119\pm0.049$} & \textbf{$-1.535\pm0.044$} & \textbf{$0.632\pm0.028$} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[htbp]
