@@ -17,10 +17,10 @@ Observed values follow a correlated autoregressive residual process:
 $$x_{i,t} = s_i(t) + \eta_{i,t}, \qquad \eta_{i,t} = 0.55\,\eta_{i,t-1} + \varepsilon_{i,t}, \qquad \varepsilon_{i,t} : E_{i,t} \sim \mathcal{N}(0,\, 0.25^2).$$
 
 ### Regime 2: Dynamical Exogenous-Response (`dynamical_response`)
-A shared causal exogenous forcing follows $u_t = 0.85\,u_{t-1} + \nu_t$ with $\nu_t : V_t \sim \mathcal{N}(0,\, 0.52^2)$ (unit stationary variance). Each series has a 2D latent dynamical state $\bm{s}_{i,t} = [a_{i,t}\; b_{i,t}]^{\intercal}$ with series-specific decay, oscillation frequency, and nonlinear input response:
+Each series $i$ receives an independent causal exogenous forcing $u_{i,t} = 0.85\,u_{i,t-1} + \nu_{i,t}$ with $\nu_{i,t} : V_{i,t} \sim \mathcal{N}(0,\, 1 - 0.85^2)$ (unit stationary variance). Each series has a 2D latent dynamical state $\bm{s}_{i,t} = [a_{i,t}\; b_{i,t}]^{\intercal}$ with series-specific decay, oscillation frequency, and nonlinear input response:
 $$r_i = 0.72 + 0.16\,\sigma(\check{z}_{i,1}), \qquad \omega_i = 0.45 + 0.35\,\sigma(\check{z}_{i,2}), \qquad \beta_i = 0.75\,\check{z}_{i,3}, \qquad \gamma_i = 0.45\,\check{z}_{i,1},$$
-evolving causally from the previous step's forcing $u_{t-1}$:
-$$\bm{s}_{i,t} = r_i \begin{bmatrix}\cos\omega_i & -\sin\omega_i \\ \sin\omega_i & \cos\omega_i\end{bmatrix} \bm{s}_{i,t-1} + \begin{bmatrix}\beta_i u_{t-1} + \gamma_i \tanh(u_{t-1}) \\ 0.35\,\check{z}_{i,2}\,u_{t-1}\end{bmatrix} + \bm{\zeta}_{i,t}, \qquad \bm{\zeta}_{i,t} : \bm{Z}^{\text{proc}}_{i,t} \sim \mathcal{N}(\mathbf{0},\, 0.10^2\mathbf{I}_2),$$
+evolving causally from the previous step's forcing $u_{i,t-1}$:
+$$\bm{s}_{i,t} = r_i \begin{bmatrix}\cos\omega_i & -\sin\omega_i \\ \sin\omega_i & \cos\omega_i\end{bmatrix} \bm{s}_{i,t-1} + \begin{bmatrix}\beta_i u_{i,t-1} + \gamma_i \tanh(u_{i,t-1}) \\ 0.35\,\check{z}_{i,2}\,u_{i,t-1}\end{bmatrix} + \bm{\zeta}_{i,t}, \qquad \bm{\zeta}_{i,t} : \bm{Z}^{\text{proc}}_{i,t} \sim \mathcal{N}(\mathbf{0},\, 0.10^2\mathbf{I}_2),$$
 $$x_{i,t} = a_{i,t} + \varepsilon_{i,t}, \qquad \varepsilon_{i,t} : E_{i,t} \sim \mathcal{N}(0,\, 0.20^2).$$
 
 ---
@@ -46,11 +46,11 @@ Here $\bm{\Lambda}_i \succeq \mathbf{0}$ is the Fisher information contributed b
 ### 3.1 Unimodal Prior & Alternating EM (`em_full`, `em_eb`, `em_eb_ms`)
 Under a shared prior $\bm{E}_i \sim \mathcal{N}(\bm{\mu}_0, \bm{\Sigma}_0)$ (with $\bm{\mu}_0 = \mathbf{0}$), the exact linearized posterior for series $i$ is
 $$\bm{\Sigma}_{\bm{E}_i} = \big(\bm{\Sigma}_0^{-1} + \bm{\Lambda}_i\big)^{-1}, \qquad \bm{\mu}_{\bm{E}_i} = \bm{\Sigma}_{\bm{E}_i}\big(\bm{\Sigma}_0^{-1}\bm{\mu}_0 + \bm{\eta}_i\big).$$
-Re-inferring all series from the shared prior at each EM round eliminates coordinate-system drift. In the **Empirical-Bayes (rotation-invariant ARD) M-step**, the shared prior covariance is updated from the seen-series posteriors:
-$$\bm{\Sigma}_0 \leftarrow \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\Big(\bm{\mu}_{\bm{E}_i}\bm{\mu}_{\bm{E}_i}^{\intercal} + \bm{\Sigma}_{\bm{E}_i}\Big) + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \qquad \epsilon_{\text{floor}} = 10^{-4}.$$
-Eigenvalues of $\bm{\Sigma}_0$ along directions with weak likelihood evidence $\bm{\Lambda}_i$ contract smoothly toward $\epsilon_{\text{floor}}$, suppressing nuisance dimensions regardless of how the LSTM weights rotate the input space.
+Re-inferring all series from the shared prior at each EM round eliminates coordinate-system drift. In the **Empirical-Bayes (rotation-invariant ARD) M-step**, the shared prior covariance is updated from the seen-series posteriors and trace-normalized to the fixed variance budget $\mathtt{E}\sigma_0^2$ ($\sigma_0^2=0.1$) to avoid scale non-identifiability drift against the LSTM input weights:
+$$\tilde{\bm{\Sigma}}_0 = \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\Big(\bm{\mu}_{\bm{E}_i}\bm{\mu}_{\bm{E}_i}^{\intercal} + \bm{\Sigma}_{\bm{E}_i}\Big) + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \qquad \bm{\Sigma}_0 \leftarrow \frac{\mathtt{E}\sigma_0^2}{\operatorname{tr}(\tilde{\bm{\Sigma}}_0)}\tilde{\bm{\Sigma}}_0 + \epsilon_{\text{floor}}\mathbf{I}_{\mathtt{E}}, \qquad \epsilon_{\text{floor}} = 10^{-4}.$$
+Eigenvalues of $\bm{\Sigma}_0$ along directions with weak likelihood evidence $\bm{\Lambda}_i$ contract smoothly toward $\epsilon_{\text{floor}}$ while reallocating prior variance to the active latent subspace regardless of how the LSTM weights rotate the input space.
 
-In the **LSTM M-step**, the cuTAGI network weights $\bm{\Theta}$ are updated for one epoch using the updated posteriors $(\bm{\mu}_{\bm{E}_i}, \operatorname{diag}(\bm{\Sigma}_{\bm{E}_i}))$ fed through `forecast_with_embeddings` (holding the embeddings fixed during the weight pass). Observation variance $\sigma^2_{\text{ale},h}$ is calibrated on the disjoint `cal` split by minimizing the Gaussian marginal negative log-likelihood integrating out $\bm{\Sigma}_{\bm{E}_i}$:
+In the **LSTM M-step**, the cuTAGI network weights $\bm{\Theta}$ are updated for one epoch using the updated posteriors $(\bm{\mu}_{\bm{E}_i}, \operatorname{diag}(\bm{\Sigma}_{\bm{E}_i}))$ fed through `forecast_with_embeddings` (holding the embeddings fixed during the weight pass), with step-1 training noise anchored at $0.25$ and longer horizons $h > 1$ scaled proportionally by $\operatorname{clip}(\hat{\sigma}^2_{\text{ale},h}/\hat{\sigma}^2_{\text{ale},1}, 1, 10)$. Observation variance $\sigma^2_{\text{ale},h}$ is calibrated on the disjoint `cal` split by minimizing the Gaussian marginal negative log-likelihood integrating out $\bm{\Sigma}_{\bm{E}_i}$:
 $$\sigma^2_{\text{ale},h}{}^{*} = \operatorname*{arg\,min}_{\sigma^2 > 0} \frac{1}{2}\sum_{i,t \in \mathcal{D}_{\text{cal}}} \left[\ln\!\big(2\pi s_{i,t,h}^2\big) + \frac{\big(y_{i,t,h} - \hat{y}_{i,t,h}(\bm{\mu}_{\bm{E}_i})\big)^2}{s_{i,t,h}^2}\right], \qquad s_{i,t,h}^2 \equiv v^{\text{net}}_{i,t,h} + \bm{g}_{i,t,h}^{\intercal}\bm{\Sigma}_{\bm{E}_i}\bm{g}_{i,t,h} + \sigma^2.$$
 
 ### 3.2 Hierarchical Gaussian Mixture Prior (`em_gmm_ms`)
@@ -66,7 +66,8 @@ Collapsing the Gaussian mixture posterior via exact moment matching yields a sin
 $$\bm{\mu}_{\bm{E}_i} = \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\bm{\mu}_{i|k}, \qquad \bm{\Sigma}_{\bm{E}_i} = \sum_{k=1}^{\mathtt{K}} \gamma_{i,k}\Big(\bm{\Sigma}_{i|k} + (\bm{\mu}_{i|k} - \bm{\mu}_{\bm{E}_i})(\bm{\mu}_{i|k} - \bm{\mu}_{\bm{E}_i})^{\intercal}\Big).$$
 In the hierarchical prior M-step over seen series, with effective counts $N_k \equiv \sum_{i=1}^{\mathtt{N}_{\text{seen}}} \gamma_{i,k}$ and weak Dirichlet smoothing $\alpha_0 = 0.5$:
 $$\pi_k \leftarrow \frac{N_k + \alpha_0}{\mathtt{N}_{\text{seen}} + \mathtt{K}\alpha_0}, \qquad \bm{m}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}} \gamma_{i,k}\bm{\mu}_{i|k},$$
-$$\mathbf{C}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}} \gamma_{i,k}\Big(\bm{\Sigma}_{i|k} + (\bm{\mu}_{i|k}-\bm{m}_k)(\bm{\mu}_{i|k}-\bm{m}_k)^{\intercal}\Big) + \epsilon_{\text{cov}}\mathbf{I}_{\mathtt{E}}, \qquad \epsilon_{\text{cov}} = 10^{-3}.$$
+$$\mathbf{C}_k \leftarrow \frac{1}{N_k}\sum_{i=1}^{\mathtt{N}_{\text{seen}}} \gamma_{i,k}\Big(\bm{\Sigma}_{i|k} + (\bm{\mu}_{i|k}-\bm{m}_k)(\bm{\mu}_{i|k}-\bm{m}_k)^{\intercal}\Big) + \epsilon_{\text{cov}}\mathbf{I}_{\mathtt{E}}, \qquad \epsilon_{\text{cov}} = 10^{-3},$$
+with total mixture second moment $\sum_{k=1}^{\mathtt{K}} \pi_k (\mathbf{C}_k + \bm{m}_k\bm{m}_k^{\intercal})$ trace-normalized to $\mathtt{E}\sigma_0^2$ so the mixture prior stays on the same variance scale as the unimodal priors.
 For unseen test series, $(\pi_k, \bm{m}_k, \mathbf{C}_k)$ remain frozen and the same closed-form equation computes $\gamma_{i,k}$ and $(\bm{\mu}_{\bm{E}_i}, \bm{\Sigma}_{\bm{E}_i})$ strictly from prefix observations.
 
 ---

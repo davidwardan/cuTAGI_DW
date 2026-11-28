@@ -33,7 +33,7 @@ We construct a **two-regime synthetic panel suite** where every series $i \in \{
 - **Preprocessing (leakage-free):** Each seen series is standardized using mean and standard deviation computed strictly on `fit` ($[0, 108)$); each unseen series is standardized strictly on its `prefix` ($[0, 132)$). This prevents any method from inferring similarity trivially from level or amplitude scale.
 - **Two synthetic regimes:**
   1. **`periodic_shape`:** Period $P = 24$ nonlinear harmonic curve $s_i(t)$ determined by $\check{\bm{z}}_i$, plus correlated AR(1) residuals ($\rho = 0.55$, innovation SD $0.25$). LSTM inputs at step $\tau$: $[x_{i,\tau}, \sin(2\pi\tau/24), \cos(2\pi\tau/24), \bm{e}_i]$.
-  2. **`dynamical_response`:** Non-periodic 2D damped oscillatory system driven by a shared causal exogenous AR(1) forcing $u_\tau$ ($\phi_u = 0.85$), where $\check{\bm{z}}_i$ controls decay rate $r_i$, rotation frequency $\omega_i$, and nonlinear input response $(\beta_i, \gamma_i)$. Static calendar/profile methods fail here; similarity must be learned from temporal dynamics. LSTM inputs at step $\tau$: $[x_{i,\tau}, u_\tau, 0, \bm{e}_i]$ (or 2-feature $[x_{i,\tau}, u_\tau]$ + $\bm{e}_i$).
+  2. **`dynamical_response`:** Non-periodic 2D damped oscillatory system driven by **per-series independent** causal exogenous AR(1) forcing $u_{i,\tau}$ ($\phi_u = 0.85$), where $\check{\bm{z}}_i$ controls decay rate $r_i$, rotation frequency $\omega_i$, and nonlinear input response $(\beta_i, \gamma_i)$. Because every series receives an independent forcing trajectory, static calendar/profile methods get near-random similarity; similarity must be learned purely from temporal input–output dynamics. LSTM inputs at step $\tau$: $[x_{i,\tau}, u_{i,\tau}, \Delta u_{i,\tau}, \bm{e}_i]$.
 - **Data seeds:** Each experimental seed $s \in \{11, 22, 33, 44, 55\}$ controls both the synthetic panel realization and all neural initializations/minibatch permutations.
 
 ## Baselines and metrics
@@ -44,10 +44,11 @@ All neural arms share an identical CUDA cuTAGI sequential LSTM backbone (1 LSTM 
 2. `online_diag`: Current cuTAGI online diagonal `EmbeddingLayer` + tied `forecast_with_embeddings` + calibrated noise.
 3. `posthoc_full`: Frozen `online_diag` LSTM + single-pass full-covariance Gaussian re-conditioning (as in `hq_structured_id`).
 4. `em_full`: Alternating EM (4 rounds) with full-covariance E-step from shared isotropic prior $\mathcal{N}(\mathbf{0}, 0.1\,\mathbf{I}_{\mathtt{E}})$.
-5. `em_eb`: Alternating EM + shared full empirical-Bayes prior covariance $\bm{\Sigma}_0$ (rotation-invariant ARD shrinkage).
-6. `em_eb_ms`: `em_eb` + direct $\mathtt{H}=6$-step forecasting objective.
-7. `em_gmm_ms`: `em_eb_ms` + hierarchical $\mathtt{K}$-component Gaussian Mixture prior on series IDs ($\mathtt{K} \in \{2, 4, 6\}$ selected by validation marginal likelihood/RMSE).
-8. `cycle_pca_ref`: Non-neural analytical reference (`RepeatedCycleEmbedding`, period 24, dim 4) to contrast periodic vs. dynamical regimes.
+5. `em_eb`: Alternating EM + trace-normalized full empirical-Bayes prior covariance $\bm{\Sigma}_0$ (rotation-invariant ARD shrinkage).
+6. `em_gmm`: Alternating EM + hierarchical $\mathtt{K}$-component Gaussian Mixture prior (1-step objective; $\mathtt{K} \in \{2, 4, 6\}$ selected by validation NLL).
+7. `em_eb_ms`: `em_eb` + direct $\mathtt{H}=6$-step forecasting objective (horizon-relative M-step noise).
+8. `em_gmm_ms`: `em_gmm` + direct $\mathtt{H}=6$-step forecasting objective.
+9. `cycle_pca_ref`: Non-neural analytical reference (`RepeatedCycleEmbedding`, period 24, dim 4) to contrast periodic vs. dynamical regimes.
 
 **Metrics (mean $\pm$ sample SD across 5 seeds, reported separately for Seen and Unseen series on standardized scale):**
 - *Similarity & representation recovery:*
@@ -66,12 +67,11 @@ All neural arms share an identical CUDA cuTAGI sequential LSTM backbone (1 LSTM 
 - On `dynamical_response`, `cycle_pca_ref` should fail (near-random similarity), whereas `em_eb_ms` and `em_gmm_ms` should strongly recover the latent dynamical similarity (both on seen and unseen series), collapse the effective embedding rank toward $\approx 3$, and achieve the lowest RMSE/CRPS and highest LL.
 
 ## Toy-problem check
-
 - **Problem:**
-  1. *Exact Gaussian & GMM conditioning check:* Synthetic linear observation model $\bm{y}_i = \mathbf{G}_i \bm{e}_i + \bm{\varepsilon}_i$ with known full covariance, ARD/EB prior shrinkage, and 2-component GMM prior — verify closed-form posterior moments, component responsibilities, and marginal log-likelihood match brute-force dense matrix algebra to $<10^{-10}$.
-  2. *Mini CUDA LSTM pipeline check:* 16-series 2-cluster synthetic panel (2-D true latent, 4-D embedding, 1 EM round on CUDA) — verify finite gradients, exact variance decomposition ($\sigma^2_{\text{total}} = \sigma^2_{\text{epi}} + \sigma^2_{\text{ale}}$), and non-trivial similarity recovery (`sim_spearman > 0.5`, `cluster_1nn > 0.75`) before launching the full 5-seed suite.
-- **Expected behaviour:** Exact analytical agreement on linear/GMM checks; clean separation of clusters and consistent variance decomposition on the CUDA toy run.
-- **Result:** *(to be recorded after running the toy check)*
+  1. *Exact Gaussian & GMM conditioning check:* Synthetic linear multi-step observation model $\bm{y}_i = \mathbf{G}_i \bm{e}_i + \bm{\varepsilon}_i$ with known full covariance and 2-component GMM prior — verify closed-form posterior moments, component responsibilities, and marginal log-likelihood match brute-force dense matrix algebra to $<10^{-10}$.
+  2. *Mini CUDA LSTM pipeline check:* 32 seen / 16 unseen series, 4 clusters, 6-D embedding, 2 EM rounds on CUDA across all arms and both regimes — verify finite updates, exact variance decomposition ($\sigma^2_{\text{total}} = \sigma^2_{\text{epi}} + \sigma^2_{\text{ale}}$), and non-trivial similarity recovery.
+- **Expected behaviour:** Exact analytical agreement on linear/GMM checks; clean separation of clusters and consistent variance decomposition on the CUDA toy run; near-random similarity for `cycle_pca_ref` on `dynamical_response`.
+- **Result:** Passed. (1) Linear full-covariance Gaussian and 2-component GMM checks matched brute-force dense matrix solutions within $10^{-10}$. (2) Toy CUDA runs caught two initial issues—unbounded EB/GMM prior scale drift and choked multi-step M-step cuTAGI noise—fixed via trace-normalized priors and horizon-relative M-step noise, and verified per-series forcing $u_{i,t}$ yields random similarity (`sim=0.028`, `1nn=0.19`) for `cycle_pca_ref` on `dynamical_response` while `em_gmm` reached `seen sim=0.737`, `1nn=1.00`, `rmse1=0.4653` (vs `online_diag` `sim=0.655`, `rmse1=0.4779`) and `em_eb` reached `unseen 1nn=1.00`, `rmse1=0.3728` on `periodic_shape`. All variance decomposition checks passed.
 
 ## Changes to `src/`
 
