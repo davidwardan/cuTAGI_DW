@@ -27,6 +27,9 @@ ARM_SHORT = {
     "em_gmm_ms": "EM+GMM (MS)",
     "em_eb_ms_2stage": "2-Stage EB",
     "em_gmm_ms_2stage": "2-Stage GMM",
+    "hbl_posthoc": "HBL post-hoc",
+    "hbl_l2": r"HBL-TAGI ($L_2$)",
+    "hbl_factor": "HBL-TAGI (Factor)",
     "cycle_pca_ref": "Cycle PCA",
 }
 
@@ -97,8 +100,8 @@ def results_table(arms: list[str], highlight: list[str], caption: str) -> str:
             rows.append(r"\midrule")
     return rf"""\begin{{table}}[htbp]
 \centering
-\scriptsize
-\setlength{{\tabcolsep}}{{3.2pt}}
+\fontsize{{6.6pt}}{{7.6pt}}\selectfont
+\setlength{{\tabcolsep}}{{2.4pt}}
 \caption{{{caption}}}
 \begin{{tabular}}{{llccccccccc}}
 \toprule
@@ -115,13 +118,13 @@ def build_00_overview() -> str:
     all_arms = [
         "no_id", "online_diag", "posthoc_full", "em_full", "em_eb", "em_gmm",
         "em_eb_seq", "em_gmm_seq", "em_eb_ms", "em_gmm_ms",
-        "em_eb_ms_2stage", "em_gmm_ms_2stage", "cycle_pca_ref",
+        "em_eb_ms_2stage", "em_gmm_ms_2stage", "hbl_posthoc", "hbl_l2", "hbl_factor", "cycle_pca_ref",
     ]
     rows = []
     for reg, reg_lbl in (("periodic_shape", "Periodic"), ("dynamical_response", "Dynamical")):
         for idx, arm in enumerate(all_arms):
             tag = reg_lbl if idx == 0 else ""
-            hl = arm in ("em_eb_seq", "em_eb_ms_2stage")
+            hl = arm in ("hbl_l2", "hbl_factor")
             name = rf"\textbf{{{ARM_SHORT[arm]}}}" if hl else ARM_SHORT[arm]
             rows.append(
                 f"{tag} & {name} & "
@@ -138,9 +141,9 @@ def build_00_overview() -> str:
             rows.append(r"\midrule")
     table_all = rf"""\begin{{table}}[htbp]
 \centering
-\fontsize{{6.9pt}}{{7.9pt}}\selectfont
-\setlength{{\tabcolsep}}{{2.9pt}}
-\caption{{Five-seed results across all 13 arms (mean $\pm$ SD, standardized 1-step scale). U-1NN: unseen 1-NN cluster accuracy; U-$R^2$: unseen linear subspace alignment; Rank: effective rank (true $=3$); U-RMSE/LL/CRPS: unseen test forecast metrics.}}
+\fontsize{{6.4pt}}{{7.2pt}}\selectfont
+\setlength{{\tabcolsep}}{{2.6pt}}
+\caption{{Five-seed results across all 16 arms (mean $\pm$ SD, standardized 1-step scale). U-1NN: unseen 1-NN cluster accuracy; U-$R^2$: unseen linear subspace alignment; Rank: effective rank (true $=3$); U-RMSE/LL/CRPS: unseen test forecast metrics.}}
 \begin{{tabular}}{{llcccccccc}}
 \toprule
 Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & U-RMSE & U-LL & U-CRPS \\
@@ -150,7 +153,7 @@ Regime & Method & Seen $\rho$ & Unseen $\rho$ & U-1NN & U-$R^2$ & Rank & U-RMSE 
 \end{{tabular}}
 \end{{table}}
 """
-    return PREAMBLE + r"""\titleblock{Per-Series Similarity Embeddings in cuTAGI LSTMs: Benchmark Setup and 5-Seed Overview}{Two-regime CUDA suite (96 series, 4 clusters, 5 seeds, commits \texttt{2a1e9e4} and \texttt{2d062e0})}
+    return PREAMBLE + r"""\titleblock{Per-Series Similarity Embeddings in cuTAGI LSTMs: Benchmark Setup and 5-Seed Overview}{Two-regime CUDA suite (96 series, 4 clusters, 5 seeds, commits \texttt{2a1e9e4}, \texttt{2d062e0}, and \texttt{c4d5944})}
 
 \section*{1. Synthetic Benchmark and Latent Clusters}
 We test whether Bayesian per-series embeddings $\bm{E}_i \in \mathbb{R}^{\mathtt{E}}$ ($\mathtt{E}=8$) inside a 24-unit CUDA cuTAGI sequential LSTM recover true pairwise similarity while improving calibrated probabilistic forecasts. Each panel holds $\mathtt{N}=96$ series ($\mathtt{N}_{\text{seen}}=64$ seen, $\mathtt{N}_{\text{unseen}}=32$ unseen) drawn evenly from $\mathtt{K}_{\text{true}}=4$ latent clusters centered on a regular 3D tetrahedron of radius $1.2$:
@@ -192,12 +195,12 @@ The LSTM reads $[x_{i,\tau}, u_{i,\tau}, \Delta u_{i,\tau}, \bm{e}_i]$. Independ
 """ + table_all + r"""
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=0.72\linewidth]{../figures/forecast_calibration.pdf}
+\includegraphics[width=0.66\linewidth]{../figures/forecast_calibration.pdf}
 \vspace{-6pt}
-\caption{Unseen test RMSE vs.\ Gaussian log-likelihood (mean $\pm$ SD, 5 seeds). Top-left is best; \texttt{em\_eb\_seq} and \texttt{2-Stage} dominate both regimes.}
+\caption{Unseen test RMSE vs.\ Gaussian log-likelihood (mean $\pm$ SD, 5 seeds). Top-left is best; zero-hyperparameter \texttt{HBL-TAGI} dominates both regimes.}
 \end{figure}
 
-\textbf{Summary.} Sequential EKF+Laplace with an Empirical-Bayes prior (\texttt{em\_eb\_seq}) achieves the lowest unseen RMSE and highest unseen log-likelihood on both regimes (Periodic $0.341/-0.346$; Dynamical $0.433/-0.583$), raises Dynamical unseen $R^2$ from $0.387$ to $0.526$, and compresses effective rank to $3.26$. Two-stage multi-step models (\texttt{em\_eb\_ms\_2stage}, \texttt{em\_gmm\_ms\_2stage}) maximize neural similarity (Periodic unseen $\rho=0.290$, U-1NN $79.4\%$, U-$R^2=0.299$; Dynamical unseen $\rho=0.697$, U-1NN $86.3\%$, rank $3.01$) while matching or beating \texttt{online\_diag} on 1-step forecasts. Every run satisfies $\sigma^2_{\text{total}}=\sigma^2_{\text{epi}}+\sigma^2_{\text{ale}}$ within $10^{-5}$.
+\textbf{Summary.} Zero-hyperparameter Hierarchical Bayesian Last-Layer TAGI (\texttt{hbl\_l2}, \texttt{hbl\_factor}; Method 8) keeps the exact 1-step 24-unit LSTM and sweeps every forecasting and neural similarity metric on both regimes: Periodic unseen RMSE $0.318$, LL $-0.273$, CRPS $0.177$, unseen $\rho=0.807$, U-1NN $98.8\%$ (tying analytical \texttt{Cycle PCA}), U-$R^2=0.872$, and exact rank $2.89$; Dynamical unseen RMSE $0.424$, LL $-0.555$, CRPS $0.229$, unseen $\rho=0.760$, U-1NN $88.7\%$, and U-$R^2=0.747$. Every run satisfies $\sigma^2_{\text{total}}=\sigma^2_{\text{epi}}+\sigma^2_{\text{ale}}$ within $10^{-5}$.
 \end{document}
 """
 
@@ -556,6 +559,58 @@ On \texttt{dynamical\_response}, independent exogenous forcing removes calendar 
 """
 
 
+def build_08_hbl_tagi() -> str:
+    tbl = results_table(
+        ["online_diag", "em_eb_seq", "em_eb_ms_2stage", "hbl_posthoc", "hbl_l2", "hbl_factor", "cycle_pca_ref"],
+        ["hbl_l2", "hbl_factor"],
+        "Zero-hyperparameter HBL-TAGI vs.\ prior best neural arms and analytical Cycle PCA (mean $\pm$ SD, 5 seeds).",
+    )
+    return PREAMBLE + r"""\titleblock{Method 8: Hierarchical Bayesian Last-Layer TAGI (\texttt{hbl\_l2}, \texttt{hbl\_factor})}{Zero-hyperparameter exact closed-form inference and personalized TAGI backprop in a 1-step LSTM}
+
+\section*{1. Diagnosis and Hierarchical Model}
+Input-concatenated ID methods (\texttt{online\_diag}, \texttt{em\_*}) stall on \texttt{periodic\_shape} ($\rho \approx 0.17\text{--}0.29$) because initializing $\bm{\mu}_{\bm{E}_i}=\mathbf{0}$ zeros out $\operatorname{cov}(W^{e},Z)=\operatorname{var}(W^{e})\mu_e$, letting lookback weights absorb the signal before embedding weights move, while nonlinear input linearization overshoots on \texttt{dynamical\_response} and forces damping, chunking, trace-normalization, or multi-step two-stage pipelines.
+
+\texttt{HBL-TAGI} keeps the exact 1-step 24-unit CUDA cuTAGI LSTM architecture ($\mathtt{A}=24$ hidden units, 5 epochs, identical prior variance $0.1$ and training noise $0.25$) and replaces the input lookup table with a \textbf{hierarchical Bayesian linear readout} over the augmented last-step hidden state $\tilde{\bm{H}}_{i,t} \equiv [\bm{H}_{i,t}^{\intercal},\; 1]^{\intercal} \in \mathbb{R}^{\mathtt{A}+1}$:
+$$\bm{W}_i \sim \mathcal{N}(\bm{\mu}_0,\, \bm{\Sigma}_0), \qquad Y_{i,t}|\bm{H}_{i,t},\bm{W}_i \sim \mathcal{N}\!\big(\bm{W}_i^{\intercal}\tilde{\bm{H}}_{i,t},\, \sigma^2_{\text{ale}}\big).$$
+
+\begin{center}
+\begin{tikzpicture}[node distance=14pt]
+  \node[box] (lstm) {1-Step CUDA LSTM\\$\bm{H}_{i,t}\sim\mathcal{N}(\bm{\mu}_{\bm{H}},\operatorname{diag}(\bm{v}_{\bm{H}}))$};
+  \node[prior, right=20pt of lstm] (hier) {Hierarchical Prior\\$\bm{W}_i\sim\mathcal{N}(\bm{\mu}_0,\bm{\Sigma}_0)$\\Exact Type-II ML EB};
+  \node[box, right=20pt of hier, fill=blue!9] (post) {Closed-Form Posterior\\$\bm{\Sigma}_{\bm{W}_i}=(\bm{\Sigma}_0^{-1}+\bm{\Lambda}_i)^{-1}$\\$\bm{\mu}_{\bm{W}_i}=\bm{\Sigma}_{\bm{W}_i}(\bm{\Sigma}_0^{-1}\bm{\mu}_0+\bm{\eta}_i)$};
+  \node[outbox, right=18pt of post] (emb) {Canonical 8D ID\\$L_2$: $\mathbf{P}_8^{\intercal}\mathbf{G}_{\phi}^{1/2}(\bm{\mu}_{\bm{W}_i}-\bm{\mu}_0)$\\Factor: $\mathbb{E}[\bm{E}_i|\mathcal{D}_i]$};
+  \draw[arr] (lstm) -- (hier);
+  \draw[arr] (hier) -- (post);
+  \draw[arr] (post) -- (emb);
+  \draw[darr] (post.south) -- ++(0,-8pt) -| node[lbl, pos=0.25, below] {exact personalized TAGI backward pass through $\bm{\mu}_{\bm{W}_i}^{(h)}$ via \texttt{OutputUpdater}} (lstm.south);
+\end{tikzpicture}
+\end{center}
+
+\textbf{Exact TAGI forward moments and personalized backward pass.} Writing $\bm{W}_i \sim \mathcal{N}(\bm{\mu}_{\bm{W}_i}, \bm{\Sigma}_{\bm{W}_i})$ with hidden weight mean $\bm{\mu}_{\bm{W}_i}^{(h)}$ and diagonal variance $\bm{v}_{\bm{W}_i}^{(h)}$, exact Gaussian product moment matching yields:
+$$\mu_{Y_{i,t}} = \bm{\mu}_{\bm{W}_i}^{\intercal}\tilde{\bm{\mu}}_{\bm{H}_{i,t}}, \qquad v^{\text{net}}_{i,t} = \sum_{a=1}^{\mathtt{A}}\!\Big(\big(\mu_{\bm{W}_i,a}^{(h)}\big)^2 + v_{\bm{W}_i,a}^{(h)}\Big) v_{\bm{H}_{i,t},a}, \qquad v^{\text{id}}_{i,t} = \tilde{\bm{\mu}}_{\bm{H}_{i,t}}^{\intercal}\bm{\Sigma}_{\bm{W}_i}\tilde{\bm{\mu}}_{\bm{H}_{i,t}},$$
+with exact variance decomposition $\sigma^2_{\text{epi},i,t} = v^{\text{net}}_{i,t} + v^{\text{id}}_{i,t}$ and $\sigma^2_{\text{total},i,t} = \sigma^2_{\text{epi},i,t} + \hat{\sigma}^2_{\text{ale}}$. With $s^2_{i,t} \equiv \sigma^2_{\text{epi},i,t} + \sigma^2_{\text{obs}}$, the output innovation projects back into hidden unit $a$ through series $i$'s personalized weight $\mu_{\bm{W}_i,a}^{(h)}$:
+$$\delta_{\mu,H_a} = \mu_{\bm{W}_i,a}^{(h)}\,\frac{y_{i,t}-\mu_{Y_{i,t}}}{s^2_{i,t}}, \qquad \delta_{v,H_a} = -\frac{\big(\mu_{\bm{W}_i,a}^{(h)}\big)^2}{s^2_{i,t}},$$
+realized on CUDA via \texttt{OutputUpdater.update} with exact pseudo-observations $v^{\text{pseudo}}_{i,t,a} = s^2_{i,t}/(\mu_{\bm{W}_i,a}^{(h)})^2 - v_{\bm{H}_{i,t},a} > 0$ and $y^{\text{pseudo}}_{i,t,a} = \mu_{\bm{H}_{i,t},a} + (y_{i,t}-\mu_{Y_{i,t}})/\mu_{\bm{W}_i,a}^{(h)}$ (verified against native \texttt{Sequential(LSTM, Linear)} to $3.9\times 10^{-8}$).
+
+\textbf{Closed-form Empirical Bayes and canonical 8D embeddings (zero new hyperparameters).} Because $Y_{i,t}$ is strictly linear in $\bm{W}_i$ and $\bm{h}_{i,t}\in(-1,1)^{\mathtt{A}}$ is bounded, exact Type-II ML EM over seen sufficient statistics $(\bm{\Lambda}_i,\bm{\eta}_i)$ with $r_{i,t}=v^{\text{net}}_{i,t}+\hat{\sigma}^2_{\text{ale}}$ converges monotonically with zero damping, chunking, or trace-normalization:
+$$\bm{\mu}_0 \leftarrow \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\bm{\mu}_{\bm{W}_i}, \qquad \bm{\Sigma}_0 \leftarrow \frac{1}{\mathtt{N}_{\text{seen}}}\sum_{i=1}^{\mathtt{N}_{\text{seen}}}\Big((\bm{\mu}_{\bm{W}_i}-\bm{\mu}_0)(\bm{\mu}_{\bm{W}_i}-\bm{\mu}_0)^{\intercal}+\bm{\Sigma}_{\bm{W}_i}\Big).$$
+Unseen series condition the frozen $(\bm{\mu}_0,\bm{\Sigma}_0)$ over \texttt{prefix} in one closed-form pass. With seen hidden Gram matrix $\mathbf{G}_\phi \equiv \frac{1}{\mathtt{M}_{\text{fit}}}\sum_m \tilde{\bm{\mu}}_{\bm{H},m}\tilde{\bm{\mu}}_{\bm{H},m}^{\intercal}$, two canonical 8D embeddings require zero extra parameters: (1) \textbf{$L_2$ functional (\texttt{hbl\_l2})}: $\bm{\mu}_{\bm{E}_i}^{(L_2)} = \mathbf{P}_8^{\intercal}\mathbf{G}_\phi^{1/2}(\bm{\mu}_{\bm{W}_i}-\bm{\mu}_0)$ where $\mathbf{P}_8$ are the top-8 eigenvectors of $\mathbf{G}_\phi^{1/2}\bm{\Sigma}_0\mathbf{G}_\phi^{1/2}$; (2) \textbf{Canonical factor (\texttt{hbl\_factor})}: under $\bm{W}_i = \bm{\mu}_0 + \mathbf{B}\bm{E}_i$, $\bm{E}_i \sim \mathcal{N}(\mathbf{0},\mathbf{I}_8)$ with $\mathbf{B}=\mathbf{U}_8\mathbf{D}_8^{1/2}$ from $\bm{\Sigma}_0$, exact conditioning yields $\bm{\mu}_{\bm{E}_i} = (\mathbf{I}_8+\mathbf{B}^{\intercal}\bm{\Lambda}_i\mathbf{B})^{-1}\mathbf{B}^{\intercal}(\bm{\eta}_i-\bm{\Lambda}_i\bm{\mu}_0)$.
+
+\section*{2. Results}
+Coupling the personalized TAGI backward pass with closed-form hierarchical EB dominates every prior arm on both regimes without a single added hyperparameter. On \texttt{periodic\_shape}, \texttt{hbl\_l2} raises unseen $\rho$ by $+366\%$ over \texttt{online\_diag} ($0.173 \to \mathbf{0.807}$), collapses effective rank to $\mathbf{2.89\pm 0.10}$ (matching \texttt{Cycle PCA} and true rank 3), lifts donor gain to $\mathbf{52.6\%}$, and cuts unseen RMSE to $\mathbf{0.318}$ (LL $\mathbf{-0.273}$, CRPS $\mathbf{0.177}$, 95\% coverage $94.7\%$); \texttt{hbl\_factor} ties analytical \texttt{Cycle PCA} on unseen 1-NN ($\mathbf{98.8\%}$) and reaches U-$R^2 = \mathbf{0.872}$. On \texttt{dynamical\_response}, \texttt{hbl\_factor} achieves the highest similarity ($\mathbf{0.760}$ unseen $\rho$, $\mathbf{88.7\%}$ U-1NN), \texttt{hbl\_l2} achieves the highest U-$R^2$ ($\mathbf{0.747}$ vs.\ $0.387$ baseline) and donor gain ($\mathbf{59.7\%}$), and both achieve the lowest unseen RMSE ($\mathbf{0.424}$), highest LL ($\mathbf{-0.555}$), and lowest CRPS ($\mathbf{0.229}$). The uncoupled ablation \texttt{hbl\_posthoc} lags strongly on Periodic ($0.570$ vs.\ $0.807$) and forecasts ($0.334/0.445$ vs.\ $0.318/0.424$), confirming the decisive role of personalized TAGI backpropagation.
+
+""" + tbl + r"""
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\linewidth]{../figures/embedding_geometry_periodic.pdf}\\[4pt]
+\includegraphics[width=0.78\linewidth]{../figures/embedding_geometry_dynamical.pdf}
+\vspace{-4pt}
+\caption{2D PCA of true $\check{\bm{z}}$, \texttt{online\_diag}, and \texttt{HBL-TAGI (Factor)} (seed 11; $\bullet$ seen, $\triangle$ unseen) on \texttt{periodic\_shape} (top) and \texttt{dynamical\_response} (bottom).}
+\end{figure}
+\end{document}
+"""
+
+
 PAPERS = [
     ("00_overview_and_data_setup", build_00_overview),
     ("01_online_diag", build_01_online_diag),
@@ -565,6 +620,7 @@ PAPERS = [
     ("05_em_gmm", build_05_em_gmm),
     ("06_multistep_twostage", build_06_multistep_twostage),
     ("07_cycle_pca_ref", build_07_cycle_pca),
+    ("08_hbl_tagi", build_08_hbl_tagi),
 ]
 
 
@@ -601,7 +657,7 @@ def main() -> None:
             all_ok = False
     if not all_ok:
         sys.exit("One or more papers exceeded the 2-page limit!")
-    print("All 8 single-column LaTeX papers with TikZ diagrams compiled cleanly within <= 2 pages.")
+    print(f"All {len(PAPERS)} single-column LaTeX papers with TikZ diagrams compiled cleanly within <= 2 pages.")
 
 
 if __name__ == "__main__":
