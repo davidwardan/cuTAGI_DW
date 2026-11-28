@@ -42,6 +42,9 @@ ARMS = (
     "em_gmm_ms",
     "em_eb_ms_2stage",
     "em_gmm_ms_2stage",
+    "hbl_posthoc",
+    "hbl_l2",
+    "hbl_factor",
     "cycle_pca_ref",
 )
 ARM_LABELS = {
@@ -57,6 +60,9 @@ ARM_LABELS = {
     "em_gmm_ms": r"EM+GMM (MS)",
     "em_eb_ms_2stage": r"2-Stage EB",
     "em_gmm_ms_2stage": r"2-Stage GMM",
+    "hbl_posthoc": r"HBL post-hoc",
+    "hbl_l2": r"HBL-TAGI ($L_2$)",
+    "hbl_factor": r"HBL-TAGI (Factor)",
     "cycle_pca_ref": r"Cycle PCA",
 }
 METHOD_STYLE = {
@@ -72,6 +78,9 @@ METHOD_STYLE = {
     "em_gmm_ms": ("tab:brown", "^"),
     "em_eb_ms_2stage": ("tab:purple", "*"),
     "em_gmm_ms_2stage": ("tab:brown", "*"),
+    "hbl_posthoc": ("tab:olive", "s"),
+    "hbl_l2": ("tab:red", "*"),
+    "hbl_factor": ("tab:blue", "*"),
     "cycle_pca_ref": ("tab:pink", "P"),
 }
 CLUSTER_COLORS = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
@@ -124,7 +133,7 @@ def fmt(stats: dict, key: str, digits: int = 3) -> str:
 
 
 def write_markdown_tables(summary: dict) -> Path:
-    lines = ["# Synthetic Series Similarity — Full 13-Arm 5-Seed Summary\n"]
+    lines = ["# Synthetic Series Similarity — Full 16-Arm 5-Seed Summary\n"]
     for regime in REGIMES:
         lines.append(f"## Regime: `{regime}`\n")
         lines.append("### Similarity & Representation Recovery (mean ± SD, 5 seeds)\n")
@@ -311,8 +320,8 @@ def plot_similarity_bars(summary: dict) -> None:
 
 def plot_forecast_pareto(summary: dict) -> None:
     show_arms = [
-        "no_id", "online_diag", "posthoc_full", "em_full", "em_eb", "em_eb_seq",
-        "em_gmm_seq", "em_eb_ms", "em_eb_ms_2stage", "em_gmm_ms_2stage",
+        "no_id", "online_diag", "em_full", "em_eb_seq",
+        "em_eb_ms_2stage", "em_gmm_ms_2stage", "hbl_posthoc", "hbl_l2",
     ]
     fig, axes = plt.subplots(1, 2, figsize=(DOUBLE_COL[0], 3.0))
     regime_labels = {
@@ -325,7 +334,7 @@ def plot_forecast_pareto(summary: dict) -> None:
             xm, xs, _ = st["unseen_rmse1"]
             ym, ys, _ = st["unseen_ll1"]
             color, marker = METHOD_STYLE[arm]
-            ms = 6.5 if marker == "*" else 4.5
+            ms = 7.0 if marker == "*" else 4.5
             ax.errorbar(
                 xm, ym, xerr=xs, yerr=ys, fmt=marker, markersize=ms, capsize=2,
                 color=color, label=ARM_LABELS[arm],
@@ -333,18 +342,18 @@ def plot_forecast_pareto(summary: dict) -> None:
         ax.set_xlabel(regime_labels[regime])
     axes[0].set_ylabel(r"Unseen Gaussian log-likelihood")
     handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.99), ncol=5, frameon=False, fontsize=7)
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.99), ncol=4, frameon=False, fontsize=7.5)
     fig.tight_layout()
     save_figure(fig, FIG_DIR / "forecast_calibration")
     plt.close(fig)
 
 
-def plot_embedding_geometry(summary: dict, dirs_by_cfg: dict[str, list[Path]]) -> None:
+def plot_embedding_geometry(summary: dict, dirs_by_cfg: dict[str, list[Path]], regime: str = "dynamical_response") -> None:
     cand_arms = [a for a in ARMS if a not in ("no_id", "cycle_pca_ref")]
-    best_arm = max(cand_arms, key=lambda a: summary[f"dynamical_response__{a}"]["unseen_sim_spearman"][0])
+    best_arm = max(cand_arms, key=lambda a: summary[f"{regime}__{a}"]["unseen_sim_spearman"][0])
 
-    base_dir = dirs_by_cfg["dynamical_response__online_diag"][0]
-    best_dir = dirs_by_cfg[f"dynamical_response__{best_arm}"][0]
+    base_dir = dirs_by_cfg[f"{regime}__online_diag"][0]
+    best_dir = dirs_by_cfg[f"{regime}__{best_arm}"][0]
     d_base = np.load(base_dir / "embeddings.npz")
     d_best = np.load(best_dir / "embeddings.npz")
 
@@ -376,7 +385,8 @@ def plot_embedding_geometry(summary: dict, dirs_by_cfg: dict[str, list[Path]]) -
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.99), ncol=4, frameon=False)
     fig.tight_layout()
-    save_figure(fig, FIG_DIR / "embedding_geometry_dynamical")
+    suffix = "periodic" if regime == "periodic_shape" else "dynamical"
+    save_figure(fig, FIG_DIR / f"embedding_geometry_{suffix}")
     plt.close(fig)
 
 
@@ -419,9 +429,10 @@ def main() -> None:
     plot_data_setup_dynamical()
     plot_similarity_bars(summary)
     plot_forecast_pareto(summary)
-    plot_embedding_geometry(summary, dirs_by_cfg)
+    plot_embedding_geometry(summary, dirs_by_cfg, "periodic_shape")
+    plot_embedding_geometry(summary, dirs_by_cfg, "dynamical_response")
     plot_uncertainty_example(summary, dirs_by_cfg)
-    print(f"Saved all 6 figures (.pgf + .pdf) to {FIG_DIR}")
+    print(f"Saved all 7 figures (.pgf + .pdf) to {FIG_DIR}")
 
 
 if __name__ == "__main__":
