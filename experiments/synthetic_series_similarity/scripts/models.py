@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import numpy as np
+from scipy.optimize import minimize_scalar
 
 from experiments.embedding_loader import EmbeddingLayer
 from experiments.utils import (
@@ -12,15 +13,20 @@ from experiments.utils import (
     update_output_messages,
 )
 from pytagi import manual_seed
+from pytagi.nn import LSTM as TagLSTM, Linear as TagLinear, OutputUpdater, Sequential as TagSeq
 
 from bayesian_id import (
     GMMPrior,
     GaussianPrior,
     accumulate_sufficient_stats,
     calibrate_noise,
+    fit_eb_hierarchical_weights,
     fit_gmm_prior_em,
+    hbl_factor_embeddings,
+    hbl_functional_embeddings,
     infer_gaussian_posterior,
     infer_gmm_posterior,
+    infer_hierarchical_weights,
     init_gmm_prior,
     similarity_metrics,
     update_eb_prior,
@@ -459,6 +465,8 @@ def fit_arm(
     """Train one arm on CUDA and return trained artifacts, embeddings, and test predictions."""
     if arm == "cycle_pca_ref":
         return _fit_cycle_pca_ref(panel)
+    if arm in ("hbl_posthoc", "hbl_l2", "hbl_factor"):
+        return _fit_hbl_tagi(arm, panel, seed=seed, emb_dim=emb_dim, n_epochs=1 + n_em_rounds)
 
     rng = np.random.default_rng(seed + 1000)
     in_features = panel.seen_blocks["fit"].x.shape[2]
@@ -814,4 +822,381 @@ def _fit_cycle_pca_ref(panel: SyntheticPanel, dim: int = 4) -> dict:
         "pred_seen": pred_seen,
         "pred_unseen": pred_unseen,
         "extra": {"prior_var": prior_var.tolist()},
+    }
+
+
+def _apply_linear_tagi_delta(
+    h_net,
+    upd,
+    mh: np.ndarray,
+    vh: np.ndarray,
+    y: np.ndarray,
+    mu_y: np.ndarray,
+    var_y: np.ndarray,
+    w_h_mu: np.ndarray,
+    noise_var: float,
+    active_k: int,
+) -> None:
+    """Inject exact Linear TAGI backward deltas into a 1-layer CUDA LSTM via OutputUpdater.update."""
+    s_tot = np.maximum(var_y + noise_var, 1e-8)
+    valid_w = np.abs(w_h_mu) > 1e-7
+    safe_w = np.where(valid_w, w_h_mu, 1.0)
+    v_pseudo = np.maximum(s_tot[:, None] / (safe_w ** 2) - vh, 1e-8)
+    y_pseudo = mh + (y - mu_y)[:, None] / safe_w
+    y_pseudo = np.where(valid_w, y_pseudo, np.nan)
+    if active_k < len(y):
+        y_pseudo[active_k:, :] = np.nan
+    upd.update(
+        output_states=h_net.output_z_buffer,
+        mu_obs=y_pseudo.astype(np.float32).reshape(-1),
+        var_obs=v_pseudo.astype(np.float32).reshape(-1),
+        delta_states=h_net.input_delta_z_buffer,
+    )
+
+
+def verify_hbl_tagi_cuda_equivalence() -> str:
+    """Verify exact CUDA equivalence between Sequential(LSTM, Linear) and LSTM + _apply_linear_tagi_delta."""
+    in_f, h_dim, seq_len, seed = 3, HIDDEN[0], 16, 11
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(BATCH, seq_len, in_f)).astype(np.float32)
+    vx = np.full_like(x, 1e-6)
+    y = rng.normal(size=(BATCH,)).astype(np.float32)
+    nv = np.full(BATCH, INIT_NOISE_VAR, dtype=np.float32)
+
+    manual_seed(seed)
+    ref = TagSeq(TagLSTM(in_f, h_dim, seq_len=seq_len, last_timestep=True), TagLinear(h_dim, 1))
+    ref.to_device("cuda")
+    ref.train()
+    upd_ref = OutputUpdater("cuda")
+    m_ref, v_ref = ref(x, vx)
+    ref.params_to_host()
+    sd_ref = deepcopy(ref.state_dict())
+    lstm_k = next(k for k in sd_ref if "lstm" in k.lower())
+    lin_k = next(k for k in sd_ref if "linear" in k.lower())
+    w_mu = np.asarray(sd_ref[lin_k][0], dtype=np.float64)
+    w_var = np.asarray(sd_ref[lin_k][1], dtype=np.float64)
+    b_mu = float(sd_ref[lin_k][2][0])
+    b_var = float(sd_ref[lin_k][3][0])
+
+    upd_ref.update(ref.output_z_buffer, y, nv, ref.input_delta_z_buffer)
+    ref.backward()
+    ref.step()
+    ref.params_to_host()
+    sd_ref_after = ref.state_dict()
+
+    manual_seed(seed)
+    h_net = TagSeq(TagLSTM(in_f, h_dim, seq_len=seq_len, last_timestep=True))
+    h_net.to_device("cuda")
+    h_net.train()
+    h_net(x, vx)
+    h_net.params_to_host()
+    h_k = next(iter(h_net.state_dict().keys()))
+    h_net.load_state_dict({h_k: sd_ref[lstm_k]})
+    h_net.params_to_device()
+    h_net.reset_lstm_states()
+
+    mh, vh = h_net(x, vx)
+    mh = np.asarray(mh, dtype=np.float64).reshape(BATCH, h_dim)
+    vh = np.asarray(vh, dtype=np.float64).reshape(BATCH, h_dim)
+    mu_y = mh @ w_mu + b_mu
+    var_y = (vh @ (w_mu ** 2 + w_var)) + ((mh ** 2) @ w_var) + b_var
+    np.testing.assert_allclose(mu_y, np.asarray(m_ref, dtype=np.float64), atol=1e-5)
+    np.testing.assert_allclose(var_y, np.asarray(v_ref, dtype=np.float64), rtol=1e-4, atol=1e-5)
+
+    upd_h = OutputUpdater("cuda")
+    w_b = np.broadcast_to(w_mu[None, :], (BATCH, h_dim))
+    _apply_linear_tagi_delta(h_net, upd_h, mh, vh, y.astype(np.float64), mu_y, var_y, w_b, INIT_NOISE_VAR, BATCH)
+    h_net.backward()
+    h_net.step()
+    h_net.params_to_host()
+    sd_h_after = h_net.state_dict()
+
+    err_w = float(np.max(np.abs(np.asarray(sd_h_after[h_k][0]) - np.asarray(sd_ref_after[lstm_k][0]))))
+    err_v = float(np.max(np.abs(np.asarray(sd_h_after[h_k][1]) - np.asarray(sd_ref_after[lstm_k][1]))))
+    assert err_w < 1e-5 and err_v < 1e-5, f"CUDA HBL-TAGI mismatch: err_w={err_w}, err_v={err_v}"
+    return f"CUDA HBL-TAGI backward equivalence passed (max|d_mu_w|={err_w:.2e}, max|d_var_w|={err_v:.2e})."
+
+
+def _extract_lstm_hidden(h_net, block: WindowBlock) -> tuple[np.ndarray, np.ndarray]:
+    """Extract last-step LSTM hidden moments (augmented with bias column 1) on CUDA."""
+    n_win = len(block.y1)
+    h_dim = HIDDEN[0]
+    h_mu = np.empty((n_win, h_dim), dtype=np.float64)
+    h_var = np.empty((n_win, h_dim), dtype=np.float64)
+    h_net.eval()
+    for start in range(0, n_win, BATCH):
+        stop = min(start + BATCH, n_win)
+        k = stop - start
+        ix = _pad_indices(np.arange(start, stop), BATCH)
+        x_b = block.x[ix].astype(np.float32, copy=False)
+        mh, vh = h_net(x_b, np.full_like(x_b, 1e-6, dtype=np.float32))
+        h_mu[start:stop] = np.asarray(mh, dtype=np.float64).reshape(BATCH, h_dim)[:k]
+        h_var[start:stop] = np.maximum(np.asarray(vh, dtype=np.float64).reshape(BATCH, h_dim)[:k], 0.0)
+        h_net.reset_lstm_states()
+    phi = np.column_stack([h_mu, np.ones(n_win, dtype=np.float64)])
+    return phi, h_var
+
+
+def _predict_hbl(
+    phi: np.ndarray,
+    h_var: np.ndarray,
+    ids: np.ndarray,
+    w_mu: np.ndarray,
+    w_cov: np.ndarray,
+    noise_var: float,
+) -> dict[str, np.ndarray]:
+    """Exact TAGI predictive moments and variance decomposition for HBL-TAGI."""
+    h_dim = h_var.shape[1]
+    wi_mu = w_mu[ids]
+    wi_cov = w_cov[ids]
+    mu = np.einsum("md,md->m", phi, wi_mu)
+    w_h_mu = wi_mu[:, :h_dim]
+    w_h_diag = np.diagonal(wi_cov[:, :h_dim, :h_dim], axis1=1, axis2=2)
+    v_net = np.maximum(np.einsum("mk,mk->m", w_h_mu ** 2 + w_h_diag, h_var), 1e-8)
+    v_id = np.maximum(np.einsum("md,mde,me->m", phi, wi_cov, phi), 0.0)
+    v_epi = v_net + v_id
+    v_ale = np.full_like(v_epi, noise_var)
+    return {
+        "mu": mu[:, None],
+        "var_epi": v_epi[:, None],
+        "var_ale": v_ale[:, None],
+        "var_total": (v_epi + v_ale)[:, None],
+        "var_net": v_net[:, None],
+        "var_id": v_id[:, None],
+    }
+
+
+def _calibrate_hbl_noise(
+    y: np.ndarray,
+    phi: np.ndarray,
+    h_var: np.ndarray,
+    ids: np.ndarray,
+    w_mu: np.ndarray,
+    w_cov: np.ndarray,
+) -> float:
+    pred = _predict_hbl(phi, h_var, ids, w_mu, w_cov, 0.0)
+    err2 = (y - pred["mu"][:, 0]) ** 2
+    v_epi = pred["var_epi"][:, 0]
+
+    def nll(log_s2):
+        s2 = v_epi + np.exp(log_s2)
+        return 0.5 * float(np.mean(np.log(2.0 * np.pi * s2) + err2 / s2))
+
+    res = minimize_scalar(nll, method="bounded", bounds=(-10.0, 2.0))
+    return float(np.exp(res.x))
+
+
+def _hbl_donor_swap_metrics(
+    phi: np.ndarray,
+    y: np.ndarray,
+    ids: np.ndarray,
+    emb_mu: np.ndarray,
+    w_mu: np.ndarray,
+    seed: int,
+) -> dict[str, float]:
+    """Measure functional donor swap: nearest cosine neighbor in emb_mu borrows w_mu[neighbor]."""
+    n = len(emb_mu)
+    centered = emb_mu - emb_mu.mean(axis=0, keepdims=True)
+    unit = centered / np.maximum(np.linalg.norm(centered, axis=1, keepdims=True), 1e-12)
+    sim = unit @ unit.T
+    np.fill_diagonal(sim, -np.inf)
+    nearest = np.argmax(sim, axis=1)
+
+    pred_near = np.einsum("md,md->m", phi, w_mu[nearest[ids]])
+    near_rmse = float(np.sqrt(np.mean((y - pred_near) ** 2)))
+
+    rng = np.random.default_rng(seed + 999)
+    rand_rmses = []
+    for _ in range(5):
+        donors = np.array([rng.choice(np.delete(np.arange(n), i)) for i in range(n)], dtype=np.int64)
+        pred_r = np.einsum("md,md->m", phi, w_mu[donors[ids]])
+        rand_rmses.append(float(np.sqrt(np.mean((y - pred_r) ** 2))))
+    rand_rmse = float(np.mean(rand_rmses))
+    gain_pct = 100.0 * (rand_rmse - near_rmse) / max(rand_rmse, 1e-12)
+    return {
+        "nearest_donor_rmse": near_rmse,
+        "random_donor_rmse": rand_rmse,
+        "donor_gain_pct": gain_pct,
+    }
+
+
+def _fit_hbl_tagi(
+    arm: str,
+    panel: SyntheticPanel,
+    seed: int,
+    emb_dim: int = EMB_DIM,
+    n_epochs: int = 1 + N_EM_ROUNDS,
+) -> dict:
+    """Zero-new-hyperparameter Hierarchical Bayesian Last-Layer TAGI 1-step CUDA LSTM."""
+    coupled = arm in ("hbl_l2", "hbl_factor")
+    fit_b, cal_b, val_b = panel.seen_blocks["fit"], panel.seen_blocks["cal"], panel.seen_blocks["val"]
+    test_s, pre_u, test_u = panel.seen_blocks["test"], panel.unseen_blocks["prefix"], panel.unseen_blocks["test"]
+    in_f = fit_b.x.shape[2]
+    h_dim = HIDDEN[0]
+    n_seen, n_unseen = panel.n_seen, panel.n_unseen
+
+    manual_seed(seed)
+    ref_seq = TagSeq(TagLinear(h_dim, 1))
+    ref_seq.preinit_layer()
+    lin_sd = next(iter(ref_seq.state_dict().values()))
+    h_net = TagSeq(TagLSTM(in_f, h_dim, seq_len=panel.lookback, last_timestep=True))
+    h_net.to_device("cuda")
+    assert str(h_net.device).startswith("cuda"), f"Expected CUDA device, got {h_net.device}"
+    upd = OutputUpdater("cuda")
+    rng = np.random.default_rng(seed + 1000)
+
+    init_w_mu = np.concatenate([np.asarray(lin_sd[0], dtype=np.float64), np.asarray(lin_sd[2], dtype=np.float64)])
+    init_w_var = np.concatenate([np.asarray(lin_sd[1], dtype=np.float64), np.asarray(lin_sd[3], dtype=np.float64)])
+    mu0 = init_w_mu.copy()
+    sigma0 = np.diag(init_w_var)
+    shared_mu = init_w_mu.copy()
+    shared_cov = np.diag(init_w_var)
+    w_mu = np.repeat(mu0[None, :], n_seen, axis=0)
+    w_cov = np.repeat(sigma0[None, :, :], n_seen, axis=0)
+
+    best_val, best_pack = np.inf, None
+    n_win = len(fit_b.y1)
+    cal_noise = INIT_NOISE_VAR
+
+    for ep in range(1, n_epochs + 1):
+        h_net.train()
+        perm = rng.permutation(n_win)
+        use_personal = coupled and ep > 1
+        for start in range(0, n_win, BATCH):
+            ix = perm[start:start + BATCH]
+            k = len(ix)
+            pad = _pad_indices(ix, BATCH)
+            x_b = fit_b.x[pad].astype(np.float32, copy=False)
+            mh, vh = h_net(x_b, np.full_like(x_b, 1e-6, dtype=np.float32))
+            mh = np.asarray(mh, dtype=np.float64).reshape(BATCH, h_dim)
+            vh = np.maximum(np.asarray(vh, dtype=np.float64).reshape(BATCH, h_dim), 0.0)
+            phi_b = np.column_stack([mh, np.ones(BATCH, dtype=np.float64)])
+            rows = fit_b.ids[pad]
+
+            if use_personal:
+                wi_mu = w_mu[rows]
+                wi_cov = w_cov[rows]
+            else:
+                wi_mu = np.broadcast_to(shared_mu[None, :], (BATCH, h_dim + 1))
+                wi_cov = np.broadcast_to(shared_cov[None, :, :], (BATCH, h_dim + 1, h_dim + 1))
+
+            mu_y = np.einsum("bd,bd->b", phi_b, wi_mu)
+            w_h_mu = wi_mu[:, :h_dim]
+            w_h_diag = np.diagonal(wi_cov[:, :h_dim, :h_dim], axis1=1, axis2=2)
+            var_y = (
+                np.einsum("bk,bk->b", w_h_mu ** 2 + w_h_diag, vh)
+                + np.maximum(np.einsum("bd,bde,be->b", phi_b, wi_cov, phi_b), 0.0)
+            )
+            y_b = fit_b.y1[pad].astype(np.float64)
+            _apply_linear_tagi_delta(h_net, upd, mh, vh, y_b, mu_y, var_y, w_h_mu, INIT_NOISE_VAR, k)
+            h_net.backward()
+            h_net.step()
+            h_net.reset_lstm_states()
+
+            if not use_personal:
+                inv_tot = 1.0 / np.maximum(var_y[:k] + INIT_NOISE_VAR, 1e-8)
+                d_mu_y = (y_b[:k] - mu_y[:k]) * inv_tot
+                d_var_y = -inv_tot
+                w_var_d = np.diag(shared_cov)
+                cw = phi_b[:k] * w_var_d[None, :]
+                shared_mu = shared_mu + (cw * d_mu_y[:, None]).sum(axis=0)
+                shared_cov = np.diag(np.maximum(w_var_d + ((cw ** 2) * d_var_y[:, None]).sum(axis=0), 1e-6))
+
+        # Exact closed-form Type-II ML Empirical Bayes E-step + Prior M-step on fit
+        phi_fit, hv_fit = _extract_lstm_hidden(h_net, fit_b)
+        phi_cal, hv_cal = _extract_lstm_hidden(h_net, cal_b)
+        if not use_personal:
+            mu0 = shared_mu.copy()
+            sigma0 = INIT_PRIOR_VAR * np.eye(h_dim + 1, dtype=np.float64)
+            init_n = _calibrate_hbl_noise(
+                cal_b.y1.astype(np.float64),
+                phi_cal,
+                hv_cal,
+                cal_b.ids,
+                np.repeat(mu0[None, :], n_seen, axis=0),
+                np.repeat(shared_cov[None, :, :], n_seen, axis=0),
+            )
+        else:
+            init_n = cal_noise
+
+        mu0, sigma0, w_mu, w_cov = fit_eb_hierarchical_weights(
+            phi_fit, hv_fit, fit_b.y1.astype(np.float64), fit_b.ids, n_seen, init_n,
+            init_prior_var=INIT_PRIOR_VAR, init_mu0=mu0, init_sigma0=sigma0,
+        )
+        cal_noise = _calibrate_hbl_noise(cal_b.y1.astype(np.float64), phi_cal, hv_cal, cal_b.ids, w_mu, w_cov)
+        mu0, sigma0, w_mu, w_cov = fit_eb_hierarchical_weights(
+            phi_fit, hv_fit, fit_b.y1.astype(np.float64), fit_b.ids, n_seen, cal_noise,
+            init_prior_var=INIT_PRIOR_VAR, init_mu0=mu0, init_sigma0=sigma0,
+        )
+
+        phi_val, hv_val = _extract_lstm_hidden(h_net, val_b)
+        val_pred = _predict_hbl(phi_val, hv_val, val_b.ids, w_mu, w_cov, cal_noise)
+        v_rmse = float(np.sqrt(np.mean((val_b.y1 - val_pred["mu"][:, 0]) ** 2)))
+        if v_rmse < best_val:
+            best_val = v_rmse
+            h_net.params_to_host()
+            best_pack = (
+                deepcopy(h_net.state_dict()),
+                mu0.copy(),
+                sigma0.copy(),
+                w_mu.copy(),
+                w_cov.copy(),
+                cal_noise,
+                ep,
+            )
+
+    best_state, mu0, sigma0, seen_w, seen_w_cov, noise_val, best_ep = best_pack
+    h_net.load_state_dict(best_state)
+    h_net.params_to_device()
+
+    phi_fit, hv_fit = _extract_lstm_hidden(h_net, fit_b)
+    phi_pre, hv_pre = _extract_lstm_hidden(h_net, pre_u)
+    unseen_w, unseen_w_cov = infer_hierarchical_weights(
+        phi_pre, hv_pre, pre_u.y1.astype(np.float64), pre_u.ids, n_unseen, mu0, sigma0, noise_val
+    )
+
+    if arm == "hbl_factor":
+        seen_mu, seen_cov = hbl_factor_embeddings(
+            phi_fit, hv_fit, fit_b.y1.astype(np.float64), fit_b.ids, n_seen,
+            mu0, sigma0, noise_val, seen_w, seen_w_cov, emb_dim,
+        )
+        unseen_mu, unseen_cov = hbl_factor_embeddings(
+            phi_pre, hv_pre, pre_u.y1.astype(np.float64), pre_u.ids, n_unseen,
+            mu0, sigma0, noise_val, unseen_w, unseen_w_cov, emb_dim,
+        )
+        _, _, _, _, l2_eigs = hbl_functional_embeddings(
+            phi_fit, mu0, sigma0, seen_w, seen_w_cov, unseen_w, unseen_w_cov, emb_dim
+        )
+    else:
+        seen_mu, seen_cov, unseen_mu, unseen_cov, l2_eigs = hbl_functional_embeddings(
+            phi_fit, mu0, sigma0, seen_w, seen_w_cov, unseen_w, unseen_w_cov, emb_dim
+        )
+
+    phi_ts, hv_ts = _extract_lstm_hidden(h_net, test_s)
+    phi_tu, hv_tu = _extract_lstm_hidden(h_net, test_u)
+    pred_seen = _predict_hbl(phi_ts, hv_ts, test_s.ids, seen_w, seen_w_cov, noise_val)
+    pred_unseen = _predict_hbl(phi_tu, hv_tu, test_u.ids, unseen_w, unseen_w_cov, noise_val)
+    donor_seen = _hbl_donor_swap_metrics(phi_ts, test_s.y1.astype(np.float64), test_s.ids, seen_mu, seen_w, seed)
+    donor_unseen = _hbl_donor_swap_metrics(
+        phi_tu, test_u.y1.astype(np.float64), test_u.ids, unseen_mu, unseen_w, seed + 17
+    )
+
+    return {
+        "arm": arm,
+        "output_size": 1,
+        "noise_var": np.array([noise_val], dtype=np.float64),
+        "active_ids": True,
+        "seen_mu": seen_mu,
+        "seen_cov": seen_cov,
+        "unseen_mu": unseen_mu,
+        "unseen_cov": unseen_cov,
+        "pred_seen": pred_seen,
+        "pred_unseen": pred_unseen,
+        "donor_seen": donor_seen,
+        "donor_unseen": donor_unseen,
+        "extra": {
+            "val_rmse": best_val,
+            "best_epoch": best_ep,
+            "l2_prior_eigvals": l2_eigs[:8].tolist(),
+        },
     }

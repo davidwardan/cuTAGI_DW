@@ -15,8 +15,13 @@ sys.path.insert(0, "/home/dw/.gemini/skills/scientific-experiments/scripts")
 
 # Import project code BEFORE calling start_run so check_imports verifies worktree isolation
 import pytagi  # noqa: E402
-from bayesian_id import analytical_toy_tests, similarity_metrics  # noqa: E402
-from models import EMB_DIM, N_EM_ROUNDS, fit_arm  # noqa: E402
+from bayesian_id import analytical_hbl_toy_test, analytical_toy_tests, similarity_metrics  # noqa: E402
+from models import (  # noqa: E402
+    EMB_DIM,
+    N_EM_ROUNDS,
+    fit_arm,
+    verify_hbl_tagi_cuda_equivalence,
+)
 from synthetic_data import SyntheticPanel, generate_panel  # noqa: E402
 
 from exp_utils import (  # noqa: E402
@@ -42,6 +47,9 @@ ALL_ARMS = (
     "em_eb_ms_2stage",
     "em_gmm_ms_2stage",
     "cycle_pca_ref",
+    "hbl_posthoc",
+    "hbl_l2",
+    "hbl_factor",
 )
 DEFAULT_SEEDS = (11, 22, 33, 44, 55)
 
@@ -180,21 +188,22 @@ def run_single(
     return metrics
 
 
-def run_toy_check() -> None:
-    print("[Toy 1] Analytical Gaussian & GMM checks...")
-    msg = analytical_toy_tests()
-    print("  OK:", msg)
+def run_toy_check(arms: tuple[str, ...] = ALL_ARMS) -> None:
+    print("[Toy 1] Analytical Gaussian, GMM, and HBL-EB/Factor checks...")
+    print("  OK:", analytical_toy_tests())
+    print("  OK:", analytical_hbl_toy_test())
+    print("  OK:", verify_hbl_tagi_cuda_equivalence())
 
-    print("[Toy 2] Mini CUDA cuTAGI pipeline check (32 seen / 16 unseen, 4 clusters, all arms, both regimes)...")
+    print("[Toy 2] Mini CUDA cuTAGI pipeline check (32 seen / 16 unseen, 4 clusters, both regimes)...")
     toy_kwargs = {"n_seen": 32, "n_unseen": 16, "n_clusters": 4, "total_len": 160}
     for regime in ALL_REGIMES:
-        for arm in ALL_ARMS:
+        for arm in arms:
             m = run_single(
                 regime=regime,
                 arm=arm,
                 seed=7,
                 allow_dirty=True,
-                config_prefix="toy3_",
+                config_prefix="toy4_",
                 panel_kwargs=toy_kwargs,
                 emb_dim=6,
                 n_em_rounds=2,
@@ -212,7 +221,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.mode == "toy":
-        run_toy_check()
+        run_toy_check(tuple(args.arms))
         return
 
     for regime in args.regimes:

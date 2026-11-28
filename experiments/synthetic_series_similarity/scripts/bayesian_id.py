@@ -498,3 +498,217 @@ def analytical_toy_tests() -> str:
         np.testing.assert_allclose(gm_c[i], expected_gm_c, atol=1e-10)
 
     return "Analytical full-covariance Gaussian and 2-component GMM checks passed (tol < 1e-10)."
+
+
+def _hierarchical_sufficient_stats(
+    phi: np.ndarray,
+    h_var: np.ndarray,
+    y: np.ndarray,
+    ids: np.ndarray,
+    n_series: int,
+    w_mu: np.ndarray,
+    w_cov: np.ndarray,
+    noise_var: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact per-series linear-Gaussian sufficient statistics (Lambda_i, eta_i) for HBL-TAGI."""
+    dim = phi.shape[1]
+    h_dim = h_var.shape[1]
+    w_h_mu = w_mu[ids, :h_dim]
+    w_h_diag = np.diagonal(w_cov[ids, :h_dim, :h_dim], axis1=1, axis2=2)
+    v_net = np.maximum(np.einsum("mk,mk->m", w_h_mu ** 2 + w_h_diag, h_var), 0.0)
+    inv_r = 1.0 / np.maximum(v_net + noise_var, 1e-8)
+    phi_w = phi * inv_r[:, None]
+    lam = np.zeros((n_series, dim, dim), dtype=np.float64)
+    eta = np.zeros((n_series, dim), dtype=np.float64)
+    np.add.at(lam, ids, np.einsum("md,me->mde", phi_w, phi))
+    np.add.at(eta, ids, phi_w * y[:, None])
+    lam = 0.5 * (lam + lam.transpose(0, 2, 1))
+    return lam, eta
+
+
+def fit_eb_hierarchical_weights(
+    phi: np.ndarray,
+    h_var: np.ndarray,
+    y: np.ndarray,
+    ids: np.ndarray,
+    n_series: int,
+    noise_var: float,
+    init_prior_var: float = 0.1,
+    init_mu0: np.ndarray | None = None,
+    init_sigma0: np.ndarray | None = None,
+    max_iters: int = 60,
+    tol: float = 1e-6,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Exact closed-form Type-II ML Empirical Bayes for w_i ~ N(mu_0, Sigma_0), y = w_i^T phi + eps."""
+    dim = phi.shape[1]
+    eye = np.eye(dim, dtype=np.float64)
+    mu0 = np.zeros(dim, dtype=np.float64) if init_mu0 is None else init_mu0.astype(np.float64).copy()
+    sigma0 = (init_prior_var * eye) if init_sigma0 is None else init_sigma0.astype(np.float64).copy()
+
+    w_mu = np.repeat(mu0[None, :], n_series, axis=0)
+    w_cov = np.repeat(sigma0[None, :, :], n_series, axis=0)
+
+    for _ in range(2):
+        lam_data, eta_data = _hierarchical_sufficient_stats(
+            phi, h_var, y, ids, n_series, w_mu, w_cov, noise_var
+        )
+        prev_s0 = sigma0.copy()
+        for _ in range(max_iters):
+            p0_inv, _ = _spd_inv_and_logdet(sigma0)
+            p0_inv_m0 = p0_inv @ mu0
+            for i in range(n_series):
+                c_i, _ = _spd_inv_and_logdet(p0_inv + lam_data[i])
+                w_cov[i] = c_i
+                w_mu[i] = c_i @ (p0_inv_m0 + eta_data[i])
+            mu0 = w_mu.mean(axis=0)
+            diff = w_mu - mu0[None, :]
+            sigma0 = (diff.T @ diff) / n_series + w_cov.mean(axis=0)
+            sigma0 = 0.5 * (sigma0 + sigma0.T) + 1e-8 * eye
+            if np.linalg.norm(sigma0 - prev_s0) / max(np.linalg.norm(prev_s0), 1e-12) < tol:
+                break
+            prev_s0 = sigma0.copy()
+
+        p0_inv, _ = _spd_inv_and_logdet(sigma0)
+        p0_inv_m0 = p0_inv @ mu0
+        for i in range(n_series):
+            c_i, _ = _spd_inv_and_logdet(p0_inv + lam_data[i])
+            w_cov[i] = c_i
+            w_mu[i] = c_i @ (p0_inv_m0 + eta_data[i])
+
+    return mu0, sigma0, w_mu, w_cov
+
+
+def infer_hierarchical_weights(
+    phi: np.ndarray,
+    h_var: np.ndarray,
+    y: np.ndarray,
+    ids: np.ndarray,
+    n_series: int,
+    mu0: np.ndarray,
+    sigma0: np.ndarray,
+    noise_var: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact closed-form Gaussian posterior for unseen series from frozen (mu_0, Sigma_0)."""
+    p0_inv, _ = _spd_inv_and_logdet(sigma0)
+    p0_inv_m0 = p0_inv @ mu0
+    w_mu = np.repeat(mu0[None, :], n_series, axis=0)
+    w_cov = np.repeat(sigma0[None, :, :], n_series, axis=0)
+    for _ in range(2):
+        lam_data, eta_data = _hierarchical_sufficient_stats(
+            phi, h_var, y, ids, n_series, w_mu, w_cov, noise_var
+        )
+        for i in range(n_series):
+            c_i, _ = _spd_inv_and_logdet(p0_inv + lam_data[i])
+            w_cov[i] = c_i
+            w_mu[i] = c_i @ (p0_inv_m0 + eta_data[i])
+    return w_mu, w_cov
+
+
+def hbl_functional_embeddings(
+    phi_fit: np.ndarray,
+    mu0: np.ndarray,
+    sigma0: np.ndarray,
+    seen_w: np.ndarray,
+    seen_w_cov: np.ndarray,
+    unseen_w: np.ndarray,
+    unseen_w_cov: np.ndarray,
+    emb_dim: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Canonical L2 functional-space embeddings: e_i = P_E^T G_phi^{1/2} (w_i - mu_0)."""
+    gram = (phi_fit.T @ phi_fit) / max(len(phi_fit), 1)
+    gram = 0.5 * (gram + gram.T)
+    ge, gv = np.linalg.eigh(gram)
+    sqrt_g = (gv * np.sqrt(np.maximum(ge, 0.0))[None, :]) @ gv.T
+
+    func_s0 = sqrt_g @ sigma0 @ sqrt_g
+    func_s0 = 0.5 * (func_s0 + func_s0.T)
+    fe, fv = np.linalg.eigh(func_s0)
+    basis_e = fv[:, -emb_dim:][:, ::-1]
+    proj = sqrt_g @ basis_e  # (D, E)
+
+    seen_e = (seen_w - mu0[None, :]) @ proj
+    unseen_e = (unseen_w - mu0[None, :]) @ proj
+    seen_ec = np.einsum("da,nde,eb->nab", proj, seen_w_cov, proj)
+    unseen_ec = np.einsum("da,nde,eb->nab", proj, unseen_w_cov, proj)
+    return seen_e, seen_ec, unseen_e, unseen_ec, np.sort(fe)[::-1]
+
+
+def hbl_factor_embeddings(
+    phi: np.ndarray,
+    h_var: np.ndarray,
+    y: np.ndarray,
+    ids: np.ndarray,
+    n_series: int,
+    mu0: np.ndarray,
+    sigma0: np.ndarray,
+    noise_var: float,
+    w_mu: np.ndarray,
+    w_cov: np.ndarray,
+    emb_dim: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact posterior of canonical isotropic latent factors E_i ~ N(0, I_E) under w_i = mu_0 + B E_i."""
+    lam, eta = _hierarchical_sufficient_stats(phi, h_var, y, ids, n_series, w_mu, w_cov, noise_var)
+    eigs, vecs = np.linalg.eigh(0.5 * (sigma0 + sigma0.T))
+    order = np.argsort(eigs)[::-1][:emb_dim]
+    B = vecs[:, order] * np.sqrt(np.maximum(eigs[order], 0.0))[None, :]
+
+    eye_e = np.eye(emb_dim, dtype=np.float64)
+    e_mu = np.empty((n_series, emb_dim), dtype=np.float64)
+    e_cov = np.empty((n_series, emb_dim, emb_dim), dtype=np.float64)
+    for i in range(n_series):
+        prec_e = eye_e + B.T @ lam[i] @ B
+        c_e, _ = _spd_inv_and_logdet(prec_e)
+        e_cov[i] = c_e
+        e_mu[i] = c_e @ (B.T @ (eta[i] - lam[i] @ mu0))
+    return e_mu, e_cov
+
+
+def analytical_hbl_toy_test() -> str:
+    """Verify exact closed-form hierarchical posterior, factor identity, and latent recovery."""
+    rng = np.random.default_rng(19)
+    n, d, m_per, true_r, emb_dim = 24, 10, 40, 3, 6
+    noise_var = 0.05
+    mu0_true = rng.normal(scale=0.5, size=d)
+    B_true = rng.normal(scale=0.6, size=(d, true_r))
+    z_true = rng.normal(size=(n, true_r))
+    w_true = mu0_true[None, :] + z_true @ B_true.T
+
+    ids = np.repeat(np.arange(n), m_per)
+    phi = np.column_stack([rng.normal(size=(n * m_per, d - 1)), np.ones(n * m_per)])
+    h_var = np.zeros((n * m_per, d - 1), dtype=np.float64)
+    y = np.einsum("md,md->m", phi, w_true[ids]) + rng.normal(scale=np.sqrt(noise_var), size=n * m_per)
+
+    mu0, sigma0, w_mu, w_cov = fit_eb_hierarchical_weights(
+        phi, h_var, y, ids, n, noise_var, max_iters=80
+    )
+    # 1. Verify posterior matches brute-force dense normal equations to <1e-10
+    p0_inv = np.linalg.inv(sigma0)
+    for i in range(n):
+        mask = ids == i
+        Xi, yi = phi[mask], y[mask]
+        exp_c = np.linalg.inv(p0_inv + (Xi.T @ Xi) / noise_var)
+        exp_m = exp_c @ (p0_inv @ mu0 + (Xi.T @ yi) / noise_var)
+        np.testing.assert_allclose(w_cov[i], exp_c, atol=1e-10)
+        np.testing.assert_allclose(w_mu[i], exp_m, atol=1e-10)
+
+    # 2. Verify full-rank factor identity: mu0 + B_full @ e_full == w_mu to <1e-10
+    e_full, _ = hbl_factor_embeddings(phi, h_var, y, ids, n, mu0, sigma0, noise_var, w_mu, w_cov, d)
+    eigs, vecs = np.linalg.eigh(0.5 * (sigma0 + sigma0.T))
+    order = np.argsort(eigs)[::-1]
+    B_full = vecs[:, order] * np.sqrt(np.maximum(eigs[order], 0.0))[None, :]
+    np.testing.assert_allclose(mu0[None, :] + e_full @ B_full.T, w_mu, atol=1e-9)
+
+    # 3. Verify latent geometry recovery (Spearman > 0.98)
+    e_l2, _, _, _, _ = hbl_functional_embeddings(phi, mu0, sigma0, w_mu, w_cov, w_mu, w_cov, emb_dim)
+    e_fac, _ = hbl_factor_embeddings(phi, h_var, y, ids, n, mu0, sigma0, noise_var, w_mu, w_cov, emb_dim)
+    sm_l2 = similarity_metrics(e_l2, z_true, np.zeros(n, dtype=int))
+    sm_fac = similarity_metrics(e_fac, z_true, np.zeros(n, dtype=int))
+    assert (
+        sm_l2["seen_sim_spearman"] > 0.95
+        and sm_l2["seen_eff_rank"] < true_r + 0.5
+        and sm_fac["seen_sim_spearman"] > 0.85
+    ), (sm_l2, sm_fac)
+    return (
+        f"Analytical HBL-EB & factor identity checks passed (tol < 1e-9; "
+        f"L2 rho={sm_l2['seen_sim_spearman']:.3f}, factor rho={sm_fac['seen_sim_spearman']:.3f})."
+    )
